@@ -129,6 +129,16 @@ pub struct SplineAttachment {
     pub terrain_align: bool,
 }
 
+impl SplineAttachment {
+    /// The index of the spline the row lies on, in the tile's spline order. None for a
+    /// record whose spline the editor deleted (it writes -1): such a row stands nowhere.
+    /// Taken as the tile's first spline, Projekt Szczecin's row of street lamps of a deleted
+    /// spline stood in the carriageway of Szczanieckiej, along its median's guardrail.
+    pub fn own_spline(&self) -> Option<usize> {
+        usize::try_from(self.spline_index).ok()
+    }
+}
+
 /// Chrono patch: `[selobject]` / `[selspline]` name an object or spline **by id** (838 of
 /// the 882 selections of Berlin-Spandau's chrono folders name an object of the same base
 /// tile; the rest name objects that an earlier chrono folder added), followed by
