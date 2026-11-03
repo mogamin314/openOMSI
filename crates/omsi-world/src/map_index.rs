@@ -302,9 +302,7 @@ impl MapIndex {
                     part.splines.insert(s.id, IndexedSpline::from_map(s));
                 }
                 for a in &tile.spline_attachments {
-                    let Some(s) = tile.splines.get(a.spline_index.max(0) as usize) else {
-                        continue;
-                    };
+                    let Some(s) = a.own_spline().and_then(|i| tile.splines.get(i)) else { continue };
                     match a.repeater {
                         None => {
                             rows.0.push((
@@ -919,7 +917,7 @@ fn tile_chain_offset(splines: &[MapSpline], si: usize) -> f64 {
 /// -5.5 (lateral 0) and start -1.5 (lateral -6) are not drawn by it, and neither is a start
 /// of +5 on a spline 27 m into its chain, while start +37.5 with lateral 0 is.
 pub fn row_starts_before_its_spline(att: &SplineAttachment, splines: &[MapSpline]) -> bool {
-    let si = att.spline_index.max(0) as usize;
+    let Some(si) = att.own_spline() else { return false };
     if si >= splines.len() || splines[si].deleted {
         return false;
     }
@@ -1063,19 +1061,10 @@ fn place_upto(
 /// chain enters another tile, a repeater there carries the row on (every one of the 169
 /// repeaters of Berlin-Spandau with objects lies on the first spline of a new tile, and 413
 /// later splines in the record's own tile have none). (index into `splines`, object).
-pub fn tile_row_objects(
-    att: &SplineAttachment,
-    splines: &[MapSpline],
-    origin: DVec2,
-    index: Option<&MapIndex>,
-) -> Vec<(usize, RowObject)> {
-    let si = att.spline_index.max(0) as usize;
-    let Some(own) = splines.get(si).filter(|s| !s.deleted) else {
-        return Vec::new();
-    };
-    let Some(start) = row_start(att, own, index) else {
-        return Vec::new();
-    };
+pub fn tile_row_objects(att: &SplineAttachment, splines: &[MapSpline], origin: DVec2, index: Option<&MapIndex>) -> Vec<(usize, RowObject)> {
+    let Some(si) = att.own_spline() else { return Vec::new() };
+    let Some(own) = splines.get(si).filter(|s| !s.deleted) else { return Vec::new() };
+    let Some(start) = row_start(att, own, index) else { return Vec::new() };
     let interval = att.interval.max(0.0);
     let last = start.d0
         + if interval > 0.0 {
@@ -1648,6 +1637,22 @@ mod tests {
         assert_eq!(one.len(), 1);
         assert!((one[0].pose.pos.y - 100.0).abs() < 1e-6);
         assert!(row_objects(&row(0.0, 0.0, 102.0, None), &dead_end, DVec2::ZERO, None).is_empty());
+    }
+
+    /// A row whose spline the editor deleted names spline -1, and stands nowhere: taken as the
+    /// tile's first spline, Projekt Szczecin's street lamps of a deleted spline stood in the
+    /// carriageway along the median's guardrail (`tile_0_0.map`, row 239137).
+    #[test]
+    fn a_row_of_a_deleted_spline_stands_nowhere() {
+        let guardrail = spline(1, 0, 0, 200.0);
+        let lamps = SplineAttachment { spline_index: -1, ..row(25.0, 75.0, 25.0, None) };
+        assert_eq!(lamps.own_spline(), None);
+        assert!(tile_row_objects(&lamps, std::slice::from_ref(&guardrail), DVec2::ZERO, None).is_empty());
+        assert!(!row_starts_before_its_spline(&lamps, std::slice::from_ref(&guardrail)));
+        // (the same row on the tile's first spline is drawn: 25, 50, 75 and 100 m)
+        let on_first = SplineAttachment { spline_index: 0, ..lamps };
+        assert_eq!(on_first.own_spline(), Some(0));
+        assert_eq!(tile_row_objects(&on_first, &[guardrail], DVec2::ZERO, None).len(), 4);
     }
 
     #[test]
