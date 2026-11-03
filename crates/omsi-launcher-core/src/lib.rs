@@ -2352,8 +2352,10 @@ pub fn trip_path(map: &str, date: &str, trip: &str) -> Result<TripPath> {
         t.stations.clone()
     };
     // the tile of a path step is the index of its entry in `[map]`, as the game reads it
-    let tiles = omsi_map::GlobalCfg::load(&map_dir.join("global.cfg"))
-        .map(|g| g.raw_tiles)
+    let global = omsi_map::GlobalCfg::load(&map_dir.join("global.cfg")).ok();
+    let tiles = global
+        .as_ref()
+        .map(|g| g.raw_tiles.clone())
         .unwrap_or_default();
     let at = |tile_index: f64| tiles.get(tile_index as usize).copied();
     let track_name = if t.display_name.trim().is_empty() {
@@ -2367,6 +2369,16 @@ pub fn trip_path(map: &str, date: &str, trip: &str) -> Result<TripPath> {
             .map(|s| s.to_string_lossy().eq_ignore_ascii_case(track_name))
             .unwrap_or(false)
     }) {
+        // a track of OMSI 1 names its paths without the tile (Great Grundorf 2)
+        let mut track = track.clone();
+        let ids: std::collections::HashSet<i64> = track.ids_without_tile().collect();
+        if !ids.is_empty() {
+            let found = global
+                .as_ref()
+                .map(|g| g.tiles_of_ids(&ids))
+                .unwrap_or_default();
+            track.fill_tiles(|id| found.get(&id).copied());
+        }
         for e in &track.entries {
             if e.values.len() < 5 {
                 continue;
