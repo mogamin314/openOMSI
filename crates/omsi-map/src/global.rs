@@ -415,6 +415,28 @@ impl GlobalCfg {
         }
         added
     }
+
+    /// The tile (its place in `[map]`) of each of `ids` among the objects and splines of the
+    /// map's tiles. A timetable track of OMSI 1 (Great Grundorf 2) names a path by the id of
+    /// its object or spline alone, which Omsi.exe finds on whatever tile has it; the newer
+    /// tracks name the tile as well. An id on two tiles (a map joined from two) takes the
+    /// first. Reads every tile file, so only for the tracks that need it.
+    pub fn tiles_of_ids(&self, ids: &std::collections::HashSet<i64>) -> std::collections::HashMap<i64, usize> {
+        let dir = self.dir().to_path_buf();
+        let mut out = std::collections::HashMap::new();
+        for t in &self.tiles {
+            if out.len() == ids.len() {
+                break;
+            }
+            let Ok(tile) = crate::Tile::load(&omsi_cfg::resolve_path(&dir, &t.file)) else { continue };
+            for id in tile.objects.iter().map(|o| o.id).chain(tile.splines.iter().map(|s| s.id)) {
+                if ids.contains(&id) {
+                    out.entry(id).or_insert(t.index);
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -560,5 +582,33 @@ mod tests {
         let heading = (2.0 * e.quat[1].atan2(e.quat[3])).to_degrees();
         assert!((heading - 90.0).abs() < 1e-9);
         assert_eq!(g.add_object_entry_points(), 0, "listed already");
+    }
+
+    /// A timetable track of OMSI 1 names objects and splines by id alone: their tile is the
+    /// `[map]` place of the tile that has them (a repeated entry counted), the first of two.
+    #[test]
+    fn ids_are_found_on_their_tiles() {
+        let map = std::env::temp_dir().join(format!("omsi-tiles-of-ids-{}", std::process::id()));
+        std::fs::create_dir_all(&map).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(map.clone());
+        std::fs::write(map.join("tile_0_0.map"), "[version]\n10\n\n\
+[spline]\n0\nSplines\\road.sli\n100\n-1\n0\n10\n0\n20\n0\n50\n0\n0\n0\n0\n0\n0\n0\n0\n\n\
+[object]\n0\nSceneryobjects\\crossing.sco\n7\n5\n6\n0\n90\n0\n").unwrap();
+        std::fs::write(map.join("tile_1_0.map"), "[version]\n10\n\n\
+[spline]\n0\nSplines\\road.sli\n200\n-1\n0\n10\n0\n20\n0\n50\n0\n0\n0\n0\n0\n0\n0\n0\n\n\
+[object]\n0\nSceneryobjects\\crossing.sco\n7\n5\n6\n0\n90\n0\n").unwrap();
+        std::fs::write(map.join("global.cfg"), "[map]\n0\n0\ntile_0_0.map\n\n[map]\n0\n0\ntile_0_0.map\n\n[map]\n1\n0\ntile_1_0.map\n").unwrap();
+        let g = GlobalCfg::load(&map.join("global.cfg")).unwrap();
+        let found = g.tiles_of_ids(&[100, 200, 7, 999].into_iter().collect());
+        assert_eq!(found.get(&100), Some(&0));
+        assert_eq!(found.get(&200), Some(&2));
+        assert_eq!(found.get(&7), Some(&0), "the first tile that has it");
+        assert_eq!(found.get(&999), None);
     }
 }

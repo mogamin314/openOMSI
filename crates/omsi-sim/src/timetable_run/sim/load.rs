@@ -8,7 +8,16 @@ impl ScheduleSim {
     pub fn new(root: &Path, world: &dyn TimetableWorld, clock: &crate::SimClock) -> ScheduleSim {
         let chrono_dirs = world.chrono_dirs();
         let deactivated = omsi_map::chrono_deactivated_lines(&chrono_dirs);
-        let data = TimetableData::load_with_chrono(world.map_dir(), &chrono_dirs, &deactivated);
+        let mut data = TimetableData::load_with_chrono(world.map_dir(), &chrono_dirs, &deactivated);
+        // the tracks of OMSI 1 name their paths without the tile (Great Grundorf 2)
+        let ids = data.track_ids_without_tile();
+        if !ids.is_empty() {
+            let tiles = omsi_map::GlobalCfg::load(&omsi_cfg::resolve_path(world.map_dir(), "global.cfg"))
+                .map(|g| g.tiles_of_ids(&ids))
+                .unwrap_or_default();
+            log::info!("timetable: tracks of OMSI 1 name {} objects and splines without their tile, {} found on the map", ids.len(), tiles.len());
+            data.fill_track_tiles(|id| tiles.get(&id).copied());
+        }
         for e in &data.errors {
             log::warn!("timetable: {e}");
         }
