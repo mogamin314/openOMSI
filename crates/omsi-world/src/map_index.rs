@@ -816,7 +816,10 @@ fn chain_offset_from(index: &MapIndex, id: i64, mut spline: IndexedSpline) -> f6
 
 /// How far past the end of a chain an object still stands at its end: the editor's sums of
 /// spline lengths drift by a little (Spandau has buffer stops 0.1 and 0.5 m past theirs).
-const CHAIN_END_TOLERANCE: f64 = 1.0;
+/// What lies further out stands nowhere: Projekt Szczecin's workshop 0.78 m past the end of
+/// a short helper spline stood across Koscielna, line 63's road to Dabrowki, and a post
+/// 0.75 m past a dead end stood in Thüringer Wald's carriageway (#1693).
+const CHAIN_END_TOLERANCE: f64 = 0.7;
 const JOINT_TOLERANCE: f64 = 0.01;
 const ROW_END_DRIFT: f64 = 0.25;
 
@@ -1637,6 +1640,9 @@ mod tests {
         assert_eq!(one.len(), 1);
         assert!((one[0].pose.pos.y - 100.0).abs() < 1e-6);
         assert!(row_objects(&row(0.0, 0.0, 102.0, None), &dead_end, DVec2::ZERO, None).is_empty());
+        // (Projekt Szczecin's workshop, 0.78 m past its helper spline's end: across the road
+        // if it stood at the end)
+        assert!(row_objects(&row(0.0, 0.0, 100.78, None), &dead_end, DVec2::ZERO, None).is_empty());
     }
 
     /// A row whose spline the editor deleted names spline -1, and stands nowhere: taken as the
