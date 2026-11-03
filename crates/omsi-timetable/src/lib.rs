@@ -54,16 +54,24 @@ pub struct Trip {
     pub line: String,
     pub train_reverse: bool,
     pub stations: Vec<i64>,
-    /// legacy `[station]` blocks (8 lines)
+    /// legacy `[station]` blocks: 8 lines (object id, track entry, name, ...), or the 2 of
+    /// an OMSI 1 trip (object id, track entry)
     pub stations_legacy: Vec<Vec<String>>,
     pub profiles: Vec<TripProfile>,
 }
 
-/// `*.ttr` `[track_entry]`
+/// `*.ttr` `[track_entry]`: object or spline id, its path, the tile (index in global.cfg's
+/// `[map]` list), the path's place in the tile, its length, 0 - or only the id and the path
+/// in a track of OMSI 1, whose tile [`TimetableData::fill_track_tiles`] finds.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrackEntry {
     pub values: Vec<f64>,
 }
+
+/// The tile index an OMSI 1 track entry gets when no tile of the map has its id: past the
+/// end of any `[map]` list, so the step is not on the map (a negative number would be cast
+/// to tile 0).
+pub const NO_TILE: f64 = u32::MAX as f64;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Track {
@@ -158,6 +166,26 @@ pub fn parse_stnlinks(f: &CfgFile) -> Vec<StnLink> {
     out
 }
 
+/// Whether the record at the reader ends after `n` lines, as OMSI 1 wrote `[track_entry]`
+/// and `[station]`: the line after them is the end of the file, a keyword, or a blank or
+/// label line (`   1 - Bus Rally:`) with no number after it (a newer `[station]` with an
+/// empty name has its tile there). The reader stays where it was.
+fn short_record(r: &mut omsi_cfg::CfgReader, n: usize) -> bool {
+    let save = r.pos();
+    for _ in 0..n {
+        r.line();
+    }
+    let short = if r.at_end() {
+        true
+    } else {
+        let next = r.line();
+        let gap = next.trim().is_empty() || next.trim_end().ends_with(':');
+        omsi_cfg::keyword_of(next).is_some() || (gap && r.line().trim().parse::<f64>().is_err())
+    };
+    r.seek(save);
+    short
+}
+
 impl Trip {
     pub fn is_named(&self, name: &str) -> bool {
         self.name.trim().eq_ignore_ascii_case(name.trim())
@@ -188,9 +216,12 @@ impl Trip {
                 }
                 "trainreverse" => t.train_reverse = true,
                 "station_typ2" => t.stations.push(r.i64()),
-                "station" => t
-                    .stations_legacy
-                    .push((0..8).map(|_| r.str().to_string()).collect()),
+                "station" => {
+                    // OMSI 1 wrote the object id and the track entry only (Great Grundorf 2):
+                    // read as 8 lines, a record took the next one's lines with it
+                    let n = if short_record(&mut r, 2) { 2 } else { 8 };
+                    t.stations_legacy.push((0..n).map(|_| r.str().to_string()).collect())
+                }
                 "profile" => {
                     let name = r.str().to_string();
                     let factor = r.f32();
@@ -231,13 +262,19 @@ impl Trip {
 impl Track {
     pub fn load(path: &Path) -> Result<Track, omsi_cfg::CfgError> {
         let f = CfgFile::read(path)?;
-        let mut t = Track {
-            path: f.path.clone(),
-            entries: Vec::new(),
-        };
+        Ok(Self::parse(&f))
+    }
+    pub fn parse(f: &CfgFile) -> Track {
+        let mut t = Track { path: f.path.clone(), entries: Vec::new() };
         let mut r = f.reader();
         while let Some(k) = r.next_keyword() {
             if k == "track_entry" {
+                // OMSI 1 wrote the id and the path only: read as 6 numbers, an entry took the
+                // next one's id and path for its tile and its place in it
+                if short_record(&mut r, 2) {
+                    t.entries.push(TrackEntry { values: vec![r.f64(), r.f64()] });
+                    continue;
+                }
                 let mut values = Vec::with_capacity(7);
                 for _ in 0..6 {
                     values.push(r.f64());
@@ -256,7 +293,23 @@ impl Track {
                 t.entries.push(TrackEntry { values });
             }
         }
-        Ok(t)
+        t
+    }
+
+    /// The ids its entries of OMSI 1 name without their tile (see [`TrackEntry`]).
+    pub fn ids_without_tile(&self) -> impl Iterator<Item = i64> + '_ {
+        self.entries.iter().filter(|e| e.values.len() == 2).map(|e| e.values[0] as i64)
+    }
+
+    /// Give every entry of OMSI 1 the tile `tile_of` finds its id in (index in global.cfg's
+    /// `[map]` list), [`NO_TILE`] where none has it, so it reads as a newer entry of unknown
+    /// place and length. Every entry stays: a `[station]` names its entry by its place in
+    /// the track.
+    pub fn fill_tiles(&mut self, tile_of: impl Fn(i64) -> Option<usize>) {
+        for e in self.entries.iter_mut().filter(|e| e.values.len() == 2) {
+            let tile = tile_of(e.values[0] as i64).map_or(NO_TILE, |t| t as f64);
+            e.values.extend([tile, 0.0, 0.0, 0.0]);
+        }
     }
 }
 
@@ -761,6 +814,18 @@ impl TimetableData {
     pub fn trip(&self, name: &str) -> Option<&Trip> {
         self.trips.iter().find(|t| t.is_named(name))
     }
+
+    /// The ids the tracks of OMSI 1 name without their tile (see [`TrackEntry`]).
+    pub fn track_ids_without_tile(&self) -> std::collections::HashSet<i64> {
+        self.tracks.iter().flat_map(Track::ids_without_tile).collect()
+    }
+
+    /// [`Track::fill_tiles`] for every track.
+    pub fn fill_track_tiles(&mut self, tile_of: impl Fn(i64) -> Option<usize>) {
+        for t in &mut self.tracks {
+            t.fill_tiles(&tile_of);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -956,5 +1021,82 @@ mod trip_text_tests {
             (back.profiles[0].name.as_str(), back.profiles[0].factor),
             ("standard", 12.5)
         );
+    }
+}
+
+/// The timetable files of OMSI 1 (Great Grundorf 2, written by 1.04 in 2014) and those of
+/// OMSI 2 read side by side.
+#[cfg(test)]
+mod omsi1_tests {
+    use super::*;
+
+    const TTR_OMSI1: &str = "-----------------------\r\nTime Table Track File\r\n-----------------------\r\n\r\n\
+Created with Omsi Version 1.04.002\r\nDate: 2014/5/16\r\n\r\n   0:\r\n[track_entry]\r\n1756623\r\n58\r\n\r\n   1:\r\n[track_entry]\r\n1756623\r\n80\r\n\r\n\
+   2:\r\n[track_entry]\r\n2354518\r\n0\r\n";
+
+    const TTR_OMSI2: &str = "Created with Omsi Version 2.2.032\r\n\r\n   0:\r\n[track_entry]\r\n3212374\r\n0\r\n103\r\n13\r\n300.0000000000\r\n0\r\n\r\n\
+   1:\r\n[track_entry]\r\n415886\r\n0\r\n49\r\n68\r\n300.0000000000\r\n0\r\n";
+
+    fn track(text: &str) -> Track {
+        Track::parse(&CfgFile::from_str(PathBuf::from("T.ttr"), text))
+    }
+
+    /// Read as six numbers, an OMSI 1 entry took the next entry's id and path for its tile
+    /// and its place in it, and the route went over the wrong paths and tiles.
+    #[test]
+    fn an_omsi1_track_entry_is_its_id_and_path() {
+        let t = track(TTR_OMSI1);
+        let v: Vec<&[f64]> = t.entries.iter().map(|e| &e.values[..]).collect();
+        assert_eq!(v, [&[1756623.0, 58.0][..], &[1756623.0, 80.0], &[2354518.0, 0.0]]);
+        assert_eq!(t.ids_without_tile().collect::<Vec<_>>(), [1756623, 1756623, 2354518]);
+    }
+
+    #[test]
+    fn an_omsi2_track_entry_keeps_its_six_numbers() {
+        let t = track(TTR_OMSI2);
+        let v: Vec<&[f64]> = t.entries.iter().map(|e| &e.values[..]).collect();
+        assert_eq!(v, [&[3212374.0, 0.0, 103.0, 13.0, 300.0, 0.0][..], &[415886.0, 0.0, 49.0, 68.0, 300.0, 0.0]]);
+        assert_eq!(t.ids_without_tile().count(), 0);
+    }
+
+    /// The tile found goes where a newer entry has it; an id no tile has gets a tile past
+    /// any map's, and stays in the track (a `[station]` counts the entries).
+    #[test]
+    fn omsi1_entries_get_their_tile() {
+        let mut d = TimetableData { tracks: vec![track(TTR_OMSI1), track(TTR_OMSI2)], ..Default::default() };
+        assert_eq!(d.track_ids_without_tile(), [1756623, 2354518].into_iter().collect());
+        d.fill_track_tiles(|id| (id == 1756623).then_some(17));
+        let v: Vec<&[f64]> = d.tracks[0].entries.iter().map(|e| &e.values[..]).collect();
+        assert_eq!(v, [&[1756623.0, 58.0, 17.0, 0.0, 0.0, 0.0][..], &[1756623.0, 80.0, 17.0, 0.0, 0.0, 0.0], &[2354518.0, 0.0, NO_TILE, 0.0, 0.0, 0.0]]);
+        assert!(vec![(0, 0); 400].get(NO_TILE as usize).is_none());
+        assert_eq!(d.tracks[1], track(TTR_OMSI2), "a newer track is left as it is");
+        assert!(d.track_ids_without_tile().is_empty());
+    }
+
+    const TTP_OMSI1: &str = "Created with Omsi Version 1.04.002\r\nDate: 2014/5/16\r\n\r\n[trip]\r\n66_br(66)-svrs(N68)\r\nSouth Valley Railway Station Circular66\r\n66\r\n\r\n\
+.........................\r\n        Stations\r\n.........................\r\n\r\n   0 - South Valley Railway Station:\r\n[station]\r\n5521173\r\n5\r\n\r\n\
+   1 - Bus Rally:\r\n[station]\r\n5521015\r\n119\r\n\r\n   2 - South Valley Railway Station:\r\n[station]\r\n5537684\r\n225\r\n\r\n\r\n\
+.........................\r\n        Profiles\r\n.........................\r\n\r\n[profile]\r\nstandard\r\n18.000\r\n";
+
+    /// Read as eight lines, an OMSI 1 `[station]` took the next record with it: every other
+    /// stop was lost.
+    #[test]
+    fn an_omsi1_station_is_its_id_and_track_entry() {
+        let t = Trip::parse(&CfgFile::from_str(PathBuf::from("T.ttp"), TTP_OMSI1));
+        assert_eq!(t.display_name, "66_br(66)-svrs(N68)");
+        assert_eq!(t.stations_legacy, [["5521173", "5"], ["5521015", "119"], ["5537684", "225"]]);
+        assert_eq!(t.profiles.len(), 1);
+        assert_eq!((t.profiles[0].name.as_str(), t.profiles[0].factor), ("standard", 18.0));
+    }
+
+    /// An OMSI 2 `[station]` keeps its eight lines, an empty name too.
+    #[test]
+    fn an_omsi2_station_keeps_its_eight_lines() {
+        let text = "[trip]\r\nFb Ham-Zoo\r\n\r\n\r\n\r\n[station]\r\n3212256\r\n20\r\nSpandau-Haupt\r\n195\r\n0.030\r\n2066.897\r\n207.205\r\n0.000\r\n\r\n\
+[station]\r\n3212257\r\n30\r\n\r\n196\r\n0.040\r\n2100.0\r\n210.0\r\n0.500\r\n\r\n";
+        let t = Trip::parse(&CfgFile::from_str(PathBuf::from("T.ttp"), text));
+        assert_eq!(t.stations_legacy.len(), 2);
+        assert_eq!(t.stations_legacy[0], ["3212256", "20", "Spandau-Haupt", "195", "0.030", "2066.897", "207.205", "0.000"]);
+        assert_eq!(t.stations_legacy[1], ["3212257", "30", "", "196", "0.040", "2100.0", "210.0", "0.500"]);
     }
 }
