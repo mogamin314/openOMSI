@@ -385,6 +385,46 @@ fn trip_times_from_the_profile() {
     );
 }
 
+/// A trip of OMSI 1 (Great Grundorf 2, line A4) has no station links: its untimed stops share
+/// the time by the straight way between the stops, not evenly by their number.
+#[test]
+fn trip_times_without_station_links_go_by_the_way_between_the_stops() {
+    let at = |x: f64| Some(glam::DVec3::new(x, 0.0, 5.0));
+    // the airport, a terminal 1 km on, the toll plaza 6 km further, the port 6.6 km on and
+    // its terminus 150 m after it
+    let places: HashMap<i64, glam::DVec3> =
+        [(1, 0.0), (2, 1000.0), (3, 7000.0), (4, 13_600.0), (5, 13_750.0)].into_iter().map(|(id, x)| (id, at(x).unwrap())).collect();
+    let none = |_: i64, _: i64| None;
+    let by_way = |a: i64, b: i64| leg_length(none(a, b), places.get(&a).copied(), places.get(&b).copied());
+    // 21 minutes, the toll plaza at 9
+    let p = omsi_timetable::TripProfile {
+        name: "standard".into(),
+        factor: 21.0,
+        man_arr_time: vec![(2, 9.0)],
+        ..Default::default()
+    };
+    let stations = [1, 2, 3, 4, 5];
+    // as it was: 4:30 to the terminal, 6 minutes from the port to its terminus
+    let even = TripTimes::new(&stations, Some(&p), &none);
+    let arr: Vec<f64> = even.stations.iter().map(|s| s.0).collect();
+    assert_eq!(arr, vec![0.0, 270.0, 540.0, 900.0, 1260.0]);
+    let t = TripTimes::new(&stations, Some(&p), &by_way);
+    let arr: Vec<f64> = t.stations.iter().map(|s| s.0).collect();
+    // 1 of the 7 km to the toll plaza; 6.6 of the 6.75 km from it to the terminus
+    assert!((arr[1] - 540.0 / 7.0).abs() < 1e-6, "{arr:?}");
+    assert_eq!(arr[2], 540.0);
+    assert!((arr[3] - (540.0 + 720.0 * 6600.0 / 6750.0)).abs() < 1e-6, "{arr:?}");
+    assert_eq!(arr[4], 1260.0);
+    assert_eq!(t.duration, 1260.0);
+    // the station link wins over the straight way; a stop the map does not place has none
+    assert_eq!(leg_length(Some(42.0), at(0.0), at(1000.0)), Some(42.0));
+    assert_eq!(leg_length(None, at(0.0), at(1000.0)), Some(1000.0));
+    // (the height does not count)
+    assert_eq!(leg_length(None, at(0.0), Some(glam::DVec3::new(0.0, 30.0, 50.0))), Some(30.0));
+    assert_eq!(leg_length(None, at(0.0), None), None);
+    assert_eq!(leg_length(None, None, at(0.0)), None);
+}
+
 pub(super) fn planned(departure: f64, stops: &[(f64, f64, f64)]) -> PlannedTrip {
     let stops: Vec<PlannedStop> = stops
         .iter()
