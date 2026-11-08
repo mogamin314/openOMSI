@@ -6,6 +6,12 @@ use super::*;
 
 const SHORT_RIDE_KM: f32 = 3.0;
 
+/// How much farther an entry seems for each passenger already making for it (m): about
+/// the way walked while one of them gets on.
+pub(super) const ENTRY_QUEUE_M: f32 = 2.0;
+/// How much nearer the entry somebody already makes for seems to them (m).
+pub(super) const ENTRY_KEEP_M: f32 = 1.0;
+
 pub(super) fn short_ride(dest: Option<&str>, ride_km: f32) -> bool {
     dest.is_none() && ride_km > 0.0 && ride_km < SHORT_RIDE_KM
 }
@@ -113,7 +119,10 @@ impl PeopleSim {
                 if let (Some(s), Some(k)) = (stop, spot) {
                     self.free_spot(s, k);
                 }
-                self.pax_mut(i).unwrap().spot = None;
+                // (a door of before - an exit, a bus given up on - is none to keep to)
+                let p = self.pax_mut(i).unwrap();
+                p.spot = None;
+                p.door = None;
                 self.choose_entry(i, buses, bus_ix);
                 let p = self.pax_mut(i).unwrap();
                 p.target_bus = true;
@@ -323,6 +332,27 @@ impl PeopleSim {
         }
     }
 
+    /// What each of a bus's `n` entries adds to its distance for passenger `i` (metres): the
+    /// others walking to it or waiting in its doorway (`ENTRY_QUEUE_M` each), less
+    /// `ENTRY_KEEP_M` for the door `i` already makes for - so that nobody turns back and
+    /// forth between two doors whose queues differ by one.
+    pub(super) fn entry_queues(&self, i: usize, bus: BusId, current: Option<usize>, n: usize) -> Vec<f32> {
+        let mut extra = vec![0.0f32; n];
+        for (k, person) in self.people.iter().enumerate() {
+            let State::Pax(x) = &person.state else { continue };
+            if k == i || x.task != Task::WalkingToBus || x.bus != Some(bus) || x.inside.is_some() {
+                continue;
+            }
+            if let Some(e) = x.door.and_then(|d| extra.get_mut(d)) {
+                *e += ENTRY_QUEUE_M;
+            }
+        }
+        if let Some(e) = current.and_then(|d| extra.get_mut(d)) {
+            *e -= ENTRY_KEEP_M;
+        }
+        extra
+    }
+
     /// sub_625b98: the entry to walk to, every frame on the way (the nearest open one or
     /// one with a button; one selling tickets for a buyer), and its index for the request.
     pub fn choose_entry(&mut self, i: usize, buses: &[BusNow], bus_ix: &HashMap<BusId, usize>) {
@@ -414,6 +444,9 @@ impl PeopleSim {
         // shut while another of the bus is open - a bus whose script never opens it - sends
         // the passenger back to the open doors after half the `DOOR_GIVE_UP` wait, so the
         // option cannot leave anybody standing at a door that will not open.
+        // The others making for each entry of this bus (2 m each), for the choice below and
+        // the debug line.
+        let extra = self.entry_queues(i, bn.id, p.door, search_list.len());
         let pt = if self.rear_door_boarding {
             let fallback = p
                 .door_since
@@ -421,18 +454,30 @@ impl PeopleSim {
             bn.cabin
                 .entry_nearest(here, &search_list, is_buying, &flags, &open, fallback)
         } else {
+            // Of the doors they may take, the nearest once the queue at each is counted: the
+            // people who waited round the stop's gather point all took the door nearest it
+            // (the front one), however many doors the bus opened (Omsi.exe weighs the
+            // distance alone).
             bn.cabin
-                .omsi_nearest(
+                .nearest_with_extra(
                     here,
                     &search_list,
                     is_buying,
                     false,
                     Some(&flags),
                     Some(&open),
+                    Some(&extra),
                 )
                 .or_else(|| {
-                    bn.cabin
-                        .omsi_nearest(here, &search_list, is_buying, false, Some(&flags), None)
+                    bn.cabin.nearest_with_extra(
+                        here,
+                        &search_list,
+                        is_buying,
+                        false,
+                        Some(&flags),
+                        None,
+                        Some(&extra),
+                    )
                 })
         };
         let p = self.pax_mut(i).unwrap();
@@ -440,7 +485,14 @@ impl PeopleSim {
             p.target = q.as_dvec3();
             p.target_bus = true;
         }
+        let was = p.door;
         p.door = pt.and_then(|t| list.iter().position(|e| *e == Some(t)));
+        if super::debug_pax() && p.door != was {
+            let door = p.door;
+            let alone = bn.cabin.omsi_nearest(here, &list, p.ticket == TICKET_BUY, false, Some(&flags), Some(&open))
+                .and_then(|t| list.iter().position(|e| *e == Some(t)));
+            log::info!("t={:.1} pax {} makes for entry {door:?} of {:?} (by distance alone {alone:?}, queues {extra:?})", self.time, self.people[i].label(), bn.id);
+        }
     }
 
     /// sub_62a628: along the paths to the place reserved.
