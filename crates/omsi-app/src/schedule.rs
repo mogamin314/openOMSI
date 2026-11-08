@@ -88,6 +88,9 @@ impl Schedule {
     /// `clock` gives the date: tours carry a validity mask (bits 0-6 Monday…Sunday, 7 public
     /// holiday, 8 school days, 9 school holidays) that selects which run today.
     pub fn new(root: &Path, world: &World, clock: &omsi_sim::SimClock) -> Schedule {
+        // (the map index places every stop, loaded or not: the trips without station links
+        // share their time out by the way between their stops - `leg_length`)
+        world.index();
         Schedule {
             sim: ScheduleSim::new(root, &*world.data(), clock),
             next_number: 0,

@@ -3,7 +3,7 @@
 //! tours (`TTData/*.ttl`) say when each trip leaves and `omsi_sim::timetable_run::TripTimes` says when it is at
 //! each station, the same figures the AI buses of the game run by.
 
-use omsi_sim::timetable_run::{TripTimes, trip_stations};
+use omsi_sim::timetable_run::{leg_length, trip_stations, TripTimes};
 use omsi_timetable::TimetableData;
 use std::collections::HashMap;
 use std::path::Path;
@@ -66,7 +66,9 @@ pub struct StopTime<'a> {
 pub struct LineTimes(HashMap<String, Sheet>);
 
 impl LineTimes {
-    pub fn load(map_dir: &Path, chrono: &[std::path::PathBuf], date: i32) -> LineTimes {
+    /// `places`: where the map's objects stand (the stops of a trip without station links share
+    /// its time by the way between them, as the game's buses do - `leg_length`).
+    pub fn load(map_dir: &Path, chrono: &[std::path::PathBuf], date: i32, places: &hashbrown::HashMap<i64, glam::DVec3>) -> LineTimes {
         let began = std::time::Instant::now();
         let data = TimetableData::load_with_chrono(
             map_dir,
@@ -83,7 +85,7 @@ impl LineTimes {
         for l in &data.stn_links {
             links.entry((l.from_id, l.to_id)).or_insert(l.length);
         }
-        let link = |a: i64, b: i64| links.get(&(a, b)).copied();
+        let link = |a: i64, b: i64| leg_length(links.get(&(a, b)).copied(), places.get(&a).copied(), places.get(&b).copied());
         let mut out: HashMap<String, Sheet> = HashMap::new();
         // (line, trip) -> the run's place in its sheet
         let mut made: HashMap<(String, usize), u16> = HashMap::new();
