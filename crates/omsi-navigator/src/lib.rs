@@ -790,6 +790,9 @@ impl Navigator {
         let global = std::sync::Arc::new(net);
         self.global = Some(global);
         self.stop_pos = std::sync::Arc::new(map.places);
+        // (a timetable sheet read before the stops were placed: read again)
+        self.times = None;
+        self.times_job = None;
         self.global_version += 1;
         self.reset_navigation_network();
     }
@@ -992,6 +995,9 @@ impl Navigator {
                     self.set_surface(surface);
                     self.global = Some(std::sync::Arc::new(net));
                     self.stop_pos = std::sync::Arc::new(pos);
+                    // (a timetable sheet read before the stops were placed: read again)
+                    self.times = None;
+                    self.times_job = None;
                     self.global_version += 1;
                     self.building = None;
                     // routes and roads again on the whole map
