@@ -29,7 +29,11 @@ impl ScheduleSim {
         for l in &data.stn_links {
             links.entry((l.from_id, l.to_id)).or_insert(l.length);
         }
-        let link_length = |a: i64, b: i64| links.get(&(a, b)).copied();
+        // (else the straight way between the stops: see `leg_length`)
+        let places = world.object_positions();
+        let link_length = |a: i64, b: i64| {
+            leg_length(links.get(&(a, b)).copied(), places.get(&a).map(|p| p.0), places.get(&b).map(|p| p.0))
+        };
         let times: Vec<Vec<TripTimes>> = data
             .trips
             .iter()

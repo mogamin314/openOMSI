@@ -116,6 +116,20 @@ impl TripTimes {
     }
 }
 
+/// The length of the leg between two stations that a trip's time is shared out by
+/// ([`TripTimes::new`]): the map's station link between them, else the straight way from the
+/// one stop's object (`from`) to the other's (`to`), else none (it counts 500 m).
+///
+/// A trip of OMSI 1 runs on its own track, and its map has no station links (Great Grundorf 2:
+/// one, for none of its 141 trips). Every leg counted the same 500 m, so the stops between two
+/// timed ones were given the time split evenly by their number, not by the way: on line A4
+/// Hong Shing Port, 11 km past the toll plaza, was given the same 6 minutes as the 140 m from
+/// there to the terminus, and was always reached late. The straight way is not the road's,
+/// but it shares the time out much as the road does (Hong Shing Port within a second).
+pub fn leg_length(link: Option<f64>, from: Option<glam::DVec3>, to: Option<glam::DVec3>) -> Option<f64> {
+    link.or_else(|| Some((to? - from?).truncate().length()))
+}
+
 /// The stations a trip calls at: its `[station_typ2]` objects, or the objects of the older
 /// `[station]` records the trains, the ferry and the U-Bahn of Spandau still use (their first
 /// line is the object id).
