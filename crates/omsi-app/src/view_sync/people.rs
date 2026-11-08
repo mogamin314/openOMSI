@@ -33,6 +33,37 @@ pub(crate) use avatars::{set_hour, speak};
 /// of the pool (see `omsi_cfg::par`).
 const POSE_SECS: f64 = 25e-6;
 const POSE_PER_HELPER: f64 = 0.5e-3;
+/// A gap between two syncs after which everybody is posed afresh (s).
+const ALL_AFTER_SECS: f64 = 0.5;
+
+/// Every how many frames somebody `dist` metres from the eye is posed (and skinned, and
+/// their mesh uploaded). Everybody the eye can make out up to 45 m is posed every frame
+/// while they walk: a pose every other frame at 12-30 m moved walkers in steps and made
+/// planted feet shiver. Who stands or sits only breathes and shifts their weight, which
+/// a pose every second frame from 8 m and every third from 20 m shows as smoothly - the
+/// crowd waiting at a big stop was half of everybody posed every frame.
+fn pose_every(dist: f64, visible: bool, standing: bool, mirror_every: u32) -> u32 {
+    let every = if dist < 30.0 && visible {
+        1
+    } else if dist < 30.0 {
+        mirror_every
+    } else if !visible {
+        12
+    } else if dist < 45.0 {
+        1
+    } else if dist < 90.0 {
+        2
+    } else if dist < 160.0 {
+        3
+    } else {
+        6
+    };
+    match standing {
+        true if dist > 20.0 => every * 3,
+        true if dist > 8.0 => every * 2,
+        _ => every,
+    }
+}
 
 /// The renderer's side of the people, kept apart from the simulation (`view_sync::SimView`):
 /// it starts afresh with every `Humans` (`PeopleView::new`, by `Humans::new`).
@@ -68,9 +99,10 @@ pub(crate) struct PeopleView {
     pub(crate) last_sync: f64,
     /// Last cleanup of ended voice envelopes (even when faces are offscreen).
     last_speech_cleanup: Option<std::time::Instant>,
-    /// Frames synced, people posed and skinned, the time that took and the part of it spent
-    /// uploading (ms), in total.
-    pub(crate) pose_stats: (u32, usize, f64, f64),
+    /// Frames synced, people posed and skinned, the time that took, the part of it spent
+    /// uploading and placing and the part of that writing the meshes' vertices (ms), in
+    /// total.
+    pub(crate) pose_stats: (u32, usize, f64, f64, f64),
     /// Who is posed this frame, per person (kept from frame to frame).
     due: Vec<bool>,
     /// The avatar textures whose PBR maps went up already.
@@ -258,7 +290,7 @@ impl PeopleView {
             avatars: avatars::enabled(),
             last_sync: 0.0,
             last_speech_cleanup: None,
-            pose_stats: (0, 0, 0.0, 0.0),
+            pose_stats: (0, 0, 0.0, 0.0, 0.0),
             due: Vec::new(),
             pbr_done: hashbrown::HashSet::new(),
             warm: avatars::Warm::default(),
@@ -890,8 +922,10 @@ impl PeopleView {
         let frame = std::mem::take(&mut self.frame);
         let eye = frame.eye;
         let from = eye.map(|e| e.pos).unwrap_or(camera);
-        // synced only now and then (offscreen snapshots): everybody is posed afresh
-        let all = frame.time - self.last_sync > 0.12;
+        // synced only now and then (offscreen snapshots): everybody is posed afresh. Not
+        // after one slow frame of the window (more than 0.12 s, as before): posing the whole
+        // crowd of a stop made the next frame slow too
+        let all = frame.time - self.last_sync > ALL_AFTER_SECS;
         let sdt = (frame.time - self.last_sync).clamp(0.0, 0.5) as f32;
         self.last_sync = frame.time;
         // everybody's pose as drawn, in the frame's order (put back below)
@@ -919,28 +953,7 @@ impl PeopleView {
                 Some(e) => dist < 4.0 || d.dot(e.fwd) / dist.max(1e-3) > e.cos_half - 0.15,
                 None => true,
             };
-            // everybody the eye can make out is posed every frame: a pose every other
-            // frame at 12-30 m moved walkers in steps and made planted feet shiver
-            let every = if dist < 30.0 && visible {
-                1
-            } else if dist < 30.0 {
-                mirror_every
-            } else if !visible {
-                12
-            } else if dist < 45.0 {
-                1
-            } else if dist < 90.0 {
-                2
-            } else if dist < 160.0 {
-                3
-            } else {
-                6
-            };
-            let every = if p.vel.length_squared() < 1e-4 && dist > 20.0 {
-                every * 2
-            } else {
-                every
-            };
+            let every = pose_every(dist, visible, p.vel.length_squared() < 1e-4, mirror_every);
             // spread the far ones over the frames
             let turn = (self.sync_frame + k as u32) % every == 0;
             due.push(
@@ -1022,6 +1035,7 @@ impl PeopleView {
         omsi_cfg::par::frame_each(&mut due_people, helpers, |pair| pose_one(pair));
         drop(due_people);
         let upload = std::time::Instant::now();
+        let mut meshes_ms = 0.0;
         for ((p, st), &go) in frame.people.iter().zip(states.iter_mut()).zip(&due) {
             if go {
                 if st.pose_changed || !st.skinned {
@@ -1039,11 +1053,13 @@ impl PeopleView {
                         ),
                         _ => 0.0,
                     };
+                    let t = std::time::Instant::now();
                     for (k, (id, _)) in st.meshes.iter().enumerate() {
                         if let (Some((pos, nrm)), Some(m)) = (st.skins.get(k), ty.meshes.get(k)) {
                             renderer.update_mesh(scene, *id, pos, nrm, &m.data.uvs);
                         }
                     }
+                    meshes_ms += t.elapsed().as_secs_f64() * 1000.0;
                 }
                 st.skinned = true;
                 st.since_posed = 0;
@@ -1160,12 +1176,28 @@ impl PeopleView {
         self.pose_stats.1 += n_due;
         self.pose_stats.2 += started.elapsed().as_secs_f64() * 1000.0;
         self.pose_stats.3 += upload.elapsed().as_secs_f64() * 1000.0;
+        self.pose_stats.4 += meshes_ms;
     }
 }
 
 #[cfg(test)]
 mod seat_back_tests {
     use super::*;
+
+    #[test]
+    fn walkers_in_sight_are_posed_every_frame_and_the_waiting_crowd_less_often() {
+        for d in [2.0, 15.0, 29.0, 44.0] {
+            assert_eq!(pose_every(d, true, false, 4), 1, "a walker {d} m off");
+        }
+        assert_eq!(pose_every(5.0, true, true, 4), 1, "somebody standing close by");
+        assert_eq!(pose_every(15.0, true, true, 4), 2);
+        assert_eq!(pose_every(35.0, true, true, 4), 3);
+        assert_eq!(pose_every(60.0, true, true, 4), 6);
+        // out of sight (the mirrors' rate near by) and far off, as before
+        assert_eq!(pose_every(15.0, false, false, 4), 4);
+        assert_eq!(pose_every(100.0, false, false, 4), 12);
+        assert_eq!(pose_every(200.0, true, false, 4), 6);
+    }
 
     #[test]
     fn only_a_back_deeper_than_the_seat_allows_is_moved_forward() {

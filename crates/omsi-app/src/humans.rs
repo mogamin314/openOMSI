@@ -229,13 +229,14 @@ impl Humans {
     /// Count of people per state, for logs, and the time posing them took (`view`).
     pub fn summary(&self, view: &PeopleView) -> String {
         let mut out = self.sim.summary();
-        let (frames, posed, ms, up) = view.pose_stats;
+        let (frames, posed, ms, up, meshes) = view.pose_stats;
         if frames > 0 {
             out.push_str(&format!(
-                "; posing {:.2} ms a frame ({:.1} people, {:.2} ms of it uploading and placing)",
+                "; posing {:.2} ms a frame ({:.1} people, {:.2} ms of it uploading and placing, {:.2} ms of that the meshes' vertices)",
                 ms / frames as f64,
                 posed as f64 / frames as f64,
-                up / frames as f64
+                up / frames as f64,
+                meshes / frames as f64
             ));
         }
         out
