@@ -1,5 +1,6 @@
 //! Synthetic regressions for platform registration and actual boarding targets.
 use super::*;
+use super::super::pax_task::{ENTRY_KEEP_M, ENTRY_QUEUE_M};
 
 pub(crate) fn setup(name: &str, trailer: Option<f32>) -> (PeopleSim, BusNow) {
     let dir = std::env::temp_dir().join(format!("omsi-brt-{name}-{}", std::process::id()));
@@ -600,4 +601,82 @@ fn rhd_bus_with_left_entries_serves_ordinary_kerb_stop() {
         Some((rhd_bus.id, Fit::Any)),
         "an RHD bus with only left entries can board at an ordinary kerb stop (#4062)"
     );
+}
+
+/// Another passenger of `h`'s bus, making for entry `door` (a copy of the first one).
+fn walking_to(h: &mut PeopleSim, door: usize) {
+    let mut pax = h.pax(0).unwrap().clone();
+    pax.task = Task::WalkingToBus;
+    pax.door = Some(door);
+    let first = &h.people[0];
+    let person = Person {
+        id: h.people.len() as u32 + 1,
+        ty: first.ty.clone(),
+        variant: 0,
+        position: pax.pos,
+        heading: 0.0,
+        lheading: 0.0,
+        place: Place::Ground,
+        vel: DVec2::ZERO,
+        pace: 1.1,
+        activity: Activity::Stand,
+        anim: OmsiAnim::default(),
+        state: State::Pax(Box::new(pax)),
+        t_state: 0.0,
+        interior: 0.0,
+        tilt: Mat4::IDENTITY,
+        age: 40.0,
+        stuck: 0.0,
+        stuck_total: 0.0,
+        ghost: 0.0,
+        car_wait: 0.0,
+        detour: 0.0,
+        detour_side: 0.0,
+        why: "",
+        puppet: None,
+        remote: false,
+    };
+    h.people.push(person);
+}
+
+#[test]
+fn boarding_passengers_spread_over_the_open_entries() {
+    let (mut h, mut bus) = setup("queues", None);
+    // (the platform's doors: 1 a couple of metres off, 2 eight metres along the bus)
+    bus.entry_open[1] = true;
+    bus.entry_open[2] = true;
+    h.pax_mut(0).unwrap().task = Task::WalkingToBus;
+    assert_eq!(choose(&mut h, &bus), 1, "nobody else: the nearest door");
+    for _ in 0..4 {
+        walking_to(&mut h, 1);
+    }
+    assert_eq!(choose(&mut h, &bus), 2, "four in front of the near door: the free one");
+    // (each of the others counts, and the door made for already seems a metre nearer)
+    assert_eq!(h.entry_queues(0, bus.id, Some(2), 3), vec![0.0, 4.0 * ENTRY_QUEUE_M, -ENTRY_KEEP_M]);
+    // Those already in the bus, or making for another bus, are no queue.
+    h.pax_mut(0).unwrap().door = None;
+    for k in 1..h.people.len() {
+        h.pax_mut(k).unwrap().bus = Some(BusId::Ai(9));
+    }
+    assert_eq!(choose(&mut h, &bus), 1);
+}
+
+#[test]
+fn a_queue_sends_nobody_to_a_shut_door_or_a_door_they_may_not_take() {
+    let (mut h, mut bus) = setup("queues-shut", None);
+    h.pax_mut(0).unwrap().task = Task::WalkingToBus;
+    for _ in 0..8 {
+        walking_to(&mut h, 1);
+    }
+    // the far door shut (with its button): with one open, the open one however long its queue
+    bus.entry_open[1] = true;
+    assert_eq!(choose(&mut h, &bus), 1);
+    // a ticket buyer keeps away from the near door ({noticketsale}) as before
+    bus.entry_open[2] = true;
+    h.pax_mut(0).unwrap().ticket = TICKET_BUY;
+    h.pax_mut(0).unwrap().door = None;
+    for k in 1..h.people.len() {
+        h.pax_mut(k).unwrap().door = Some(2);
+    }
+    assert_eq!(choose(&mut h, &bus), 2);
 }
