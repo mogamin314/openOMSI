@@ -3,7 +3,7 @@
 //! tours (`TTData/*.ttl`) say when each trip leaves and `omsi_sim::timetable_run::TripTimes` says when it is at
 //! each station, the same figures the AI buses of the game run by.
 
-use omsi_sim::timetable_run::{leg_length, trip_stations, TripTimes};
+use omsi_sim::timetable_run::{file_length, leg_length, track_along, trip_stations, trip_times, trip_track, TripTimes};
 use omsi_timetable::TimetableData;
 use std::collections::HashMap;
 use std::path::Path;
@@ -66,9 +66,13 @@ pub struct StopTime<'a> {
 pub struct LineTimes(HashMap<String, Sheet>);
 
 impl LineTimes {
-    /// `places`: where the map's objects stand (the stops of a trip without station links share
-    /// its time by the way between them, as the game's buses do - `leg_length`).
-    pub fn load(map_dir: &Path, chrono: &[std::path::PathBuf], date: i32, places: &hashbrown::HashMap<i64, glam::DVec3>) -> LineTimes {
+    /// `places`: where the map's objects stand, `lane_length` how long the map's lane of a path
+    /// is (by the object or spline id and the path): a trip on a track of OMSI 1 shares its time
+    /// by the way along it, else by the straight way between its stops, as the game's buses do
+    /// (`track_along`, `leg_length`). (The id alone names the lane here, as the track of OMSI 1
+    /// names it - the game, which finds each id's tile, takes the first tile's on a map that
+    /// uses an id twice.)
+    pub fn load(map_dir: &Path, chrono: &[std::path::PathBuf], date: i32, places: &hashbrown::HashMap<i64, glam::DVec3>, lane_length: &dyn Fn(i64, u16) -> Option<f64>) -> LineTimes {
         let began = std::time::Instant::now();
         let data = TimetableData::load_with_chrono(
             map_dir,
@@ -129,37 +133,13 @@ impl LineTimes {
                                 })
                                 .unwrap_or_else(|| id.to_string())
                         };
-                        let stops = (0..ids.len())
-                            .map(|k| (ids[k], strip_number(&name(k), &number)))
-                            .collect();
-                        let dwell = |k: usize| {
-                            if trip.stations.is_empty() {
-                                trip.stations_legacy
-                                    .get(k)
-                                    .and_then(|s| s.get(7))
-                                    .and_then(|v| v.trim().parse::<f64>().ok())
-                            } else {
-                                None
-                            }
-                        };
-                        let listed = (0..ids.len())
-                            .map(|k| {
-                                k == 0 || k + 1 == ids.len() || dwell(k).is_none_or(|d| d > 0.0)
-                            })
-                            .collect();
-                        let times = if trip.profiles.is_empty() {
-                            vec![TripTimes::new(&ids, None, &link)]
-                        } else {
-                            trip.profiles
-                                .iter()
-                                .map(|p| TripTimes::new(&ids, Some(p), &link))
-                                .collect()
-                        };
-                        sheet.runs.push(Run {
-                            stops,
-                            listed,
-                            times,
-                        });
+                        let stops = (0..ids.len()).map(|k| (ids[k], strip_number(&name(k), &number))).collect();
+                        let dwell = |k: usize| if trip.stations.is_empty() { trip.stations_legacy.get(k).and_then(|s| s.get(7)).and_then(|v| v.trim().parse::<f64>().ok()) } else { None };
+                        let listed = (0..ids.len()).map(|k| k == 0 || k + 1 == ids.len() || dwell(k).is_none_or(|d| d > 0.0)).collect();
+                        let len_of = |e: &omsi_timetable::TrackEntry| file_length(e).or_else(|| lane_length(*e.values.first()? as i64, *e.values.get(1)? as u16));
+                        let along = trip_track(&data, trip).and_then(|track| track_along(trip, track, &len_of));
+                        let times = trip_times(trip, along.as_deref(), &link);
+                        sheet.runs.push(Run { stops, listed, times });
                         (sheet.runs.len() - 1) as u16
                     });
                     let profile = usize::try_from(tt.profile)

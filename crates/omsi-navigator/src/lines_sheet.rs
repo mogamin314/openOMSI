@@ -36,13 +36,22 @@ impl Navigator {
             }
         }
         let map_dir = sf.map_dir().to_path_buf();
-        // (the stops' places as far as the map has been read: the whole map's, read in the
-        // background before anyone opens the sheet)
+        // (the stops' places and the lanes as far as the map has been read: the whole map's,
+        // read in the background before anyone opens the sheet - and the sheet read again when
+        // they come)
         let places = self.stop_pos.clone();
+        let net = self.global.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("navigator timetable".into()).spawn(move || {
             let chrono = omsi_map::active_chrono_dirs(&map_dir, date);
-            let _ = tx.send(std::sync::Arc::new(LineTimes::load(&map_dir, &chrono, date, &places)));
+            let mut lanes: HashMap<(i64, u16), f64> = HashMap::new();
+            for l in net.iter().flat_map(|n| n.lanes.iter()) {
+                if let Some(k) = l.key {
+                    lanes.entry((k.id, k.path)).or_insert(l.length() as f64);
+                }
+            }
+            let lane_length = |id: i64, path: u16| lanes.get(&(id, path)).copied();
+            let _ = tx.send(std::sync::Arc::new(LineTimes::load(&map_dir, &chrono, date, &places, &lane_length)));
         });
         self.times_job = spawned.ok().map(|_| (date, rx));
         None
