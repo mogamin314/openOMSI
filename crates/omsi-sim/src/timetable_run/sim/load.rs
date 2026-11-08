@@ -34,19 +34,14 @@ impl ScheduleSim {
         let link_length = |a: i64, b: i64| {
             leg_length(links.get(&(a, b)).copied(), places.get(&a).map(|p| p.0), places.get(&b).map(|p| p.0))
         };
+        // (a trip on its own track by the way along it, where the track's file says how long its
+        // entries are - the others' entries by the map's lanes later, `fill_track_lengths`)
         let times: Vec<Vec<TripTimes>> = data
             .trips
             .iter()
             .map(|t| {
-                let stations = trip_stations(t);
-                if t.profiles.is_empty() {
-                    vec![TripTimes::new(&stations, None, &link_length)]
-                } else {
-                    t.profiles
-                        .iter()
-                        .map(|p| TripTimes::new(&stations, Some(p), &link_length))
-                        .collect()
-                }
+                let along = trip_track(&data, t).and_then(|track| track_along(t, track, &file_length));
+                trip_times(t, along.as_deref(), &link_length)
             })
             .collect();
         let mut visits: HashMap<i64, Vec<(usize, usize)>> = HashMap::new();
@@ -653,6 +648,51 @@ impl ScheduleSim {
         let d = &self.departures[i];
         tour_key_of(&d.ai_group.to_ascii_lowercase(), &d.line, &d.tour)
     }
+
+    /// Whether a trip runs on a track whose file does not say how long its entries are, which
+    /// the map's lanes would (`fill_track_lengths`): the tracks of OMSI 1 name only the paths.
+    pub fn wants_track_lengths(&self) -> bool {
+        self.data.trips.iter().any(|t| {
+            trip_track(&self.data, t).is_some_and(|track| {
+                let steps = trip_station_steps(t, true, track.entries.len());
+                steps.len() >= 2 && steps.iter().all(|s| s.is_some()) && track_along(t, track, &file_length).is_none()
+            })
+        })
+    }
+
+    /// Time the trips on tracks whose files do not say how long their entries are by the way
+    /// along them, an entry as long as the map's lane of its path (`lane_length`, by the lane's
+    /// key: the whole map's, `World::navigation_map`). Only the stations between timed ones
+    /// move; a trip lasts as long as before (the departures were laid out by that). Returns how
+    /// many trips were timed so.
+    pub fn fill_track_lengths(&mut self, lane_length: &dyn Fn(LaneKey) -> Option<f64>) -> usize {
+        let mut n = 0;
+        for ti in 0..self.data.trips.len() {
+            let times = {
+                let t = &self.data.trips[ti];
+                let Some(track) = trip_track(&self.data, t) else { continue };
+                if track_along(t, track, &file_length).is_some() {
+                    continue;
+                }
+                let len_of = |e: &omsi_timetable::TrackEntry| {
+                    file_length(e).or_else(|| {
+                        let tile = *self.tile_coords.get(*e.values.get(2)? as usize)?;
+                        lane_length(LaneKey { tile, id: *e.values.first()? as i64, path: *e.values.get(1)? as u16 })
+                    })
+                };
+                let Some(along) = track_along(t, track, &len_of) else { continue };
+                trip_times(t, Some(&along), &|_, _| None)
+            };
+            for (old, new) in self.times[ti].iter().zip(&times) {
+                if (old.duration - new.duration).abs() > 0.5 {
+                    log::warn!("timetable: trip {} lasts {:.0} s by its track, {:.0} s before", self.data.trips[ti].name, new.duration, old.duration);
+                }
+            }
+            self.times[ti] = times;
+            n += 1;
+        }
+        n
+    }
 }
 
 /// Per departure, its night twin (`ScheduleSim::night_twin`): the trip after 24:00 of a tour
@@ -688,6 +728,132 @@ pub(super) fn night_twins(departures: &[Departure]) -> Vec<Option<usize>> {
 /// hours.
 fn reaches_tomorrow(time: f64, duration: f64) -> bool {
     time >= DAY || time + duration > DAY
+}
+
+#[cfg(test)]
+mod track_length_tests {
+    use super::*;
+    use omsi_timetable::{Track, TrackEntry, Trip, TripProfile};
+
+    struct World {
+        path: PathBuf,
+        ai: omsi_map::AiLists,
+        positions: crate::world_data::ObjectPlaces,
+    }
+    impl TimetableWorld for World {
+        fn root(&self) -> &Path {
+            &self.path
+        }
+        fn map_dir(&self) -> &Path {
+            &self.path
+        }
+        fn chrono_dirs(&self) -> Vec<PathBuf> {
+            vec![]
+        }
+        fn ailists(&self) -> &omsi_map::AiLists {
+            &self.ai
+        }
+        fn raw_tiles(&self) -> Vec<(i32, i32)> {
+            vec![]
+        }
+        fn has_tile(&self, _: (i32, i32)) -> bool {
+            false
+        }
+        fn date(&self) -> i32 {
+            20221010
+        }
+        fn object_positions(&self) -> &crate::world_data::ObjectPlaces {
+            &self.positions
+        }
+        fn stop_side(&self, _: i64) -> f32 {
+            0.0
+        }
+    }
+
+    /// Stations 1, 2, 3 on entries 0, 2 and 4 of track `T` (`[station]` records naming their
+    /// entry), 10 minutes, nothing timed between: station 2 is reached when the way is.
+    fn trip() -> Trip {
+        Trip {
+            name: "T".into(),
+            stations_legacy: vec![vec!["1".into(), "0".into()], vec!["2".into(), "2".into()], vec!["3".into(), "4".into()]],
+            profiles: vec![TripProfile { name: "standard".into(), factor: 10.0, ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    /// A track of five entries on tile 0, each `lengths` long by its file (0: the file does
+    /// not say - OMSI 1's, its tile filled in).
+    fn track(lengths: [f64; 5]) -> Track {
+        Track {
+            path: PathBuf::from("T.ttr"),
+            entries: lengths.iter().enumerate().map(|(i, l)| TrackEntry { values: vec![100.0 + i as f64, 0.0, 0.0, 0.0, *l, 0.0] }).collect(),
+        }
+    }
+
+    /// The map's lanes: path 0 of objects 100..104 on tile (3, 4), 100, 700, 100, 100, 100 m.
+    fn lane(k: LaneKey) -> Option<f64> {
+        (k.tile == (3, 4) && k.path == 0).then(|| [100.0, 700.0, 100.0, 100.0, 100.0].get((k.id - 100) as usize).copied()).flatten()
+    }
+
+    fn sim(track: Track) -> ScheduleSim {
+        let w = World { path: std::env::temp_dir().join(format!("omsi_track_lengths_{}", std::process::id())), ai: Default::default(), positions: Default::default() };
+        let mut s = ScheduleSim::new(&w.path, &w, &crate::SimClock::default());
+        s.tile_coords = vec![(3, 4)];
+        s.data.trips = vec![trip()];
+        s.data.tracks = vec![track];
+        // as `new` times it (the trip has no station links, and its stops no places)
+        s.times = vec![trip_times(&s.data.trips[0], trip_track(&s.data, &s.data.trips[0]).and_then(|t| track_along(&s.data.trips[0], t, &file_length)).as_deref(), &|_, _| None)];
+        s
+    }
+
+    fn arrivals(s: &ScheduleSim) -> Vec<f64> {
+        s.times[0][0].stations.iter().map(|x| x.0).collect()
+    }
+
+    /// Great Grundorf 2: an OMSI 1 track says nothing of its entries' lengths, so its trips
+    /// were timed as if every leg were alike; the map's lanes give the way along it.
+    #[test]
+    fn a_track_of_omsi_1_is_timed_by_the_lanes_of_its_paths() {
+        let mut s = sim(track([0.0; 5]));
+        // each leg as long as the other: half the time each
+        assert_eq!(arrivals(&s), [0.0, 300.0, 600.0]);
+        assert!(s.wants_track_lengths());
+        assert_eq!(s.fill_track_lengths(&lane), 1);
+        // from the middle of entry 0 (50 m) to that of entry 2 (850 m) and of entry 4 (1050 m)
+        assert_eq!(arrivals(&s), [0.0, 480.0, 600.0]);
+        assert_eq!(s.times[0][0].duration, 600.0);
+    }
+
+    /// The newer tracks write each entry's length: the trip is timed by them at once, with no
+    /// lanes read.
+    #[test]
+    fn a_track_that_says_its_lengths_needs_no_lanes() {
+        let mut s = sim(track([100.0, 700.0, 100.0, 100.0, 100.0]));
+        assert_eq!(arrivals(&s), [0.0, 480.0, 600.0]);
+        assert!(!s.wants_track_lengths());
+        assert_eq!(s.fill_track_lengths(&|_| None), 0);
+        assert_eq!(arrivals(&s), [0.0, 480.0, 600.0]);
+    }
+
+    /// A path the map has no lane of, an entry with no tile, stations that go back along the
+    /// track: the trip keeps the times it had.
+    #[test]
+    fn a_track_not_wholly_on_the_lanes_keeps_its_times() {
+        let mut s = sim(track([0.0; 5]));
+        assert_eq!(s.fill_track_lengths(&|k| if k.id == 103 { None } else { lane(k) }), 0);
+        assert_eq!(arrivals(&s), [0.0, 300.0, 600.0]);
+        // (entry 1 on a tile past the map's - an id OMSI 1's track names that no tile has)
+        let mut t = track([0.0; 5]);
+        t.entries[1].values[2] = u32::MAX as f64;
+        let mut s = sim(t);
+        assert_eq!(s.fill_track_lengths(&lane), 0);
+        assert_eq!(arrivals(&s), [0.0, 300.0, 600.0]);
+        // the second station before the first along the track
+        let mut s = sim(track([0.0; 5]));
+        s.data.trips[0].stations_legacy[1][1] = "0".into();
+        s.data.trips[0].stations_legacy[0][1] = "2".into();
+        assert_eq!(s.fill_track_lengths(&lane), 0);
+    }
 }
 
 #[cfg(test)]
