@@ -496,32 +496,24 @@ impl Renderer {
         normals: &[Vec3],
         uvs: &[glam::Vec2],
     ) {
-        let verts: Vec<Vertex> = positions
-            .iter()
-            .zip(normals)
-            .zip(uvs)
-            .map(|((p, n), uv)| Vertex {
-                pos: p.to_array(),
-                normal: n.to_array(),
-                uv: uv.to_array(),
-            })
-            .collect();
-        let bytes: &[u8] = bytemuck::cast_slice(&verts);
+        let n = positions.len().min(normals.len()).min(uvs.len());
         let m = &mut scene.meshes[id];
-        if (m.vertex_bytes as usize) < bytes.len() {
+        if (m.vertex_bytes as usize) < n * std::mem::size_of::<Vertex>() {
             return;
         }
         m.pose = m.pose.wrapping_add(1);
         let had_depth_planes = m.depth_normals.iter().any(|normal| *normal != Vec3::ZERO);
         m.depth_normals.clear();
-        {
-            // (a newer pose of the same mesh replaces one still waiting)
-            let mut pending = self.pending_meshes.borrow_mut();
-            match pending.iter_mut().find(|(mid, _)| *mid == id) {
-                Some(e) => e.1 = bytes.to_vec(),
-                None => pending.push((id, bytes.to_vec())),
-            }
-        }
+        // (a newer pose of the same mesh replaces one still waiting; the vertices are
+        // written once, into a buffer of an earlier frame: with a crowd at a stop the copies
+        // and the search of the list took a few milliseconds a frame)
+        self.pending_meshes.borrow_mut().fill(id, |verts| {
+            verts.extend(positions.iter().zip(normals).zip(uvs).map(|((p, n), uv)| Vertex {
+                pos: p.to_array(),
+                normal: n.to_array(),
+                uv: uv.to_array(),
+            }))
+        });
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for p in positions {
             lo = lo.min(*p);
@@ -546,24 +538,22 @@ impl Renderer {
     /// buffer for the whole frame outgrew the device's buffer limit on big maps, its
     /// creation failed validation and mapping it panicked (Windows, Vulkan).
     pub(crate) fn flush_pending_meshes(&self, scene: &Scene, _encoder: &mut wgpu::CommandEncoder) {
-        let pending = std::mem::take(&mut *self.pending_meshes.borrow_mut());
-        if pending.is_empty() || no_device(&self.device) {
-            return;
-        }
-        if let Some(rt) = self.rt.as_ref() {
-            rt.meshes_changed(pending.iter().map(|(id, _)| *id));
-        }
-        for (id, b) in &pending {
-            let Some(m) = scene.meshes.get(*id) else {
-                continue;
-            };
-            let len = (b.len() as u64) / 4 * 4;
-            if len == 0 || m.vertex_bytes < len {
-                continue;
+        let pending = self.pending_meshes.borrow_mut().take();
+        if !pending.is_empty() && !no_device(&self.device) {
+            if let Some(rt) = self.rt.as_ref() {
+                rt.meshes_changed(pending.iter().map(|(id, _)| *id));
             }
-            self.queue
-                .write_buffer(&m.vertex_buf, m.vertex_offset, &b[..len as usize]);
+            for (id, v) in &pending {
+                let Some(m) = scene.meshes.get(*id) else { continue };
+                let b: &[u8] = bytemuck::cast_slice(v);
+                let len = (b.len() as u64) / 4 * 4;
+                if len == 0 || m.vertex_bytes < len {
+                    continue;
+                }
+                self.queue.write_buffer(&m.vertex_buf, m.vertex_offset, &b[..len as usize]);
+            }
         }
+        self.pending_meshes.borrow_mut().give_back(pending);
     }
 
     pub fn add_mesh(&self, scene: &mut Scene, data: &MeshData) -> MeshId {
@@ -611,5 +601,83 @@ impl Renderer {
     pub fn add_prepared_mesh(&self, scene: &mut Scene, mesh: PreparedMesh) -> MeshId {
         scene.meshes.push(mesh.0);
         scene.meshes.len() - 1
+    }
+}
+
+/// The vertices of the meshes changed since the last picture (`Renderer::update_mesh`),
+/// where each mesh's are in the list, and the buffers of the last frame to fill again.
+#[derive(Default)]
+pub(crate) struct PendingMeshes {
+    list: Vec<(MeshId, Vec<Vertex>)>,
+    at: std::collections::HashMap<MeshId, usize>,
+    spare: Vec<Vec<Vertex>>,
+}
+
+impl PendingMeshes {
+    /// `id`'s vertices written by `write` (into an emptied buffer), in place of any still
+    /// waiting.
+    pub(crate) fn fill(&mut self, id: MeshId, write: impl FnOnce(&mut Vec<Vertex>)) {
+        let k = match self.at.get(&id) {
+            Some(&k) => k,
+            None => {
+                self.list.push((id, self.spare.pop().unwrap_or_default()));
+                self.at.insert(id, self.list.len() - 1);
+                self.list.len() - 1
+            }
+        };
+        let verts = &mut self.list[k].1;
+        verts.clear();
+        write(verts);
+    }
+
+    /// Everything waiting, in the order first written.
+    pub(crate) fn take(&mut self) -> Vec<(MeshId, Vec<Vertex>)> {
+        self.at.clear();
+        std::mem::take(&mut self.list)
+    }
+
+    /// The buffers of a list `take` gave, kept for the next frame's - as many as it used,
+    /// so that a crowd gone leaves no memory held.
+    pub(crate) fn give_back(&mut self, used: Vec<(MeshId, Vec<Vertex>)>) {
+        let n = used.len();
+        self.spare.extend(used.into_iter().map(|(_, v)| v));
+        self.spare.truncate(n);
+    }
+
+    #[cfg(test)]
+    fn waiting(&self) -> Vec<(MeshId, usize)> {
+        self.list.iter().map(|(id, v)| (*id, v.len())).collect()
+    }
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    fn vert(x: f32) -> Vertex {
+        Vertex { pos: [x, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] }
+    }
+
+    #[test]
+    fn a_newer_pose_replaces_the_waiting_one_and_buffers_are_used_again() {
+        let mut p = PendingMeshes::default();
+        p.fill(7, |v| v.extend([vert(1.0), vert(2.0), vert(3.0)]));
+        p.fill(3, |v| v.push(vert(4.0)));
+        p.fill(7, |v| v.extend([vert(5.0), vert(6.0)]));
+        assert_eq!(p.waiting(), vec![(7, 2), (3, 1)]);
+        let list = p.take();
+        assert_eq!(list[0].1[1].pos[0], 6.0);
+        assert!(p.take().is_empty());
+        let cap = list[0].1.capacity();
+        p.give_back(list);
+        // (the next frame's first mesh takes a kept buffer, emptied)
+        p.fill(9, |v| v.push(vert(7.0)));
+        assert_eq!(p.waiting(), vec![(9, 1)]);
+        assert!(p.list[0].1.capacity() >= 1);
+        assert!(p.spare.len() == 1 && (p.spare[0].capacity() == cap || p.list[0].1.capacity() == cap));
+        // (one mesh used this frame: one buffer kept)
+        let list = p.take();
+        p.give_back(list);
+        assert_eq!(p.spare.len(), 1);
     }
 }
