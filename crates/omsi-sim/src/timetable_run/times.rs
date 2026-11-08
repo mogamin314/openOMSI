@@ -13,12 +13,29 @@ impl TripTimes {
         self.stations.first().is_some_and(|s| s.0 < FIRST_STOP_LATE)
     }
 
+    /// The times of a trip whose legs between its stations are `link_length` long (a missing
+    /// one counts 500 m).
     pub fn new(
         stations: &[i64],
         profile: Option<&omsi_timetable::TripProfile>,
         link_length: &dyn Fn(i64, i64) -> Option<f64>,
     ) -> TripTimes {
         let n = stations.len();
+        let mut along = vec![0.0f64; n];
+        for i in 1..n {
+            along[i] = along[i - 1]
+                + link_length(stations[i - 1], stations[i])
+                .unwrap_or(500.0)
+                .max(1.0);
+        }
+        TripTimes::along(&along, profile)
+    }
+
+    /// The times of a trip whose stations lie `along` the way (m from wherever it is counted,
+    /// one per station, in order): the profile's own times, and the stations between two of
+    /// them shared the time between by the way.
+    pub fn along(along: &[f64], profile: Option<&omsi_timetable::TripProfile>) -> TripTimes {
+        let n = along.len();
         let duration = profile
             .map(|p| p.factor as f64 * 60.0)
             .filter(|d| *d > 0.0)
@@ -58,14 +75,6 @@ impl TripTimes {
         }
         if n > 1 && arr[n - 1].is_none() && dep[n - 1].is_none() {
             arr[n - 1] = Some(duration);
-        }
-        // the distance to every station along the links (a missing link counts 500 m)
-        let mut along = vec![0.0f64; n];
-        for i in 1..n {
-            along[i] = along[i - 1]
-                + link_length(stations[i - 1], stations[i])
-                    .unwrap_or(500.0)
-                    .max(1.0);
         }
         let timed: Vec<usize> = (0..n)
             .filter(|&i| arr[i].is_some() || dep[i].is_some())
@@ -116,16 +125,79 @@ impl TripTimes {
     }
 }
 
+/// The times of a trip by each of its profiles (one without any): by where its stations lie
+/// `along` its track when that is known ([`track_along`]), else by the legs between them
+/// (`link_length`, see [`leg_length`]).
+pub fn trip_times(
+    trip: &omsi_timetable::Trip,
+    along: Option<&[f64]>,
+    link_length: &dyn Fn(i64, i64) -> Option<f64>,
+) -> Vec<TripTimes> {
+    let stations = trip_stations(trip);
+    let along = along.filter(|a| a.len() == stations.len());
+    let one = |p: Option<&omsi_timetable::TripProfile>| match along {
+        Some(a) => TripTimes::along(a, p),
+        None => TripTimes::new(&stations, p, link_length),
+    };
+    if trip.profiles.is_empty() {
+        vec![one(None)]
+    } else {
+        trip.profiles.iter().map(|p| one(Some(p))).collect()
+    }
+}
+
+/// The track a trip runs on: the one its `[trip]` block names on its first line, else the one
+/// named like the trip (as the route takes it, `steps_of`).
+pub fn trip_track<'a>(data: &'a omsi_timetable::TimetableData, trip: &omsi_timetable::Trip) -> Option<&'a omsi_timetable::Track> {
+    let name = if trip.display_name.trim().is_empty() { trip.name.trim() } else { trip.display_name.trim() };
+    data.tracks
+        .iter()
+        .find(|t| t.path.file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(name)))
+}
+
+/// How long a track entry is by its file: the length the newer tracks write (OMSI 2), none for
+/// those of OMSI 1, which name only the path.
+pub fn file_length(e: &omsi_timetable::TrackEntry) -> Option<f64> {
+    e.values.get(4).copied().filter(|l| *l > 0.0)
+}
+
+/// Where a trip's stations lie along its own track (m from its start to the middle of each
+/// station's entry), the entries `len_of` long: for a trip whose `[station]` records name their
+/// entry in the track, the way the bus drives from one to the next. None for a trip whose
+/// stations do not name one (`[station_typ2]`), when an entry up to the last station has no
+/// length, or when the stations do not follow each other along the track.
+pub fn track_along(
+    trip: &omsi_timetable::Trip,
+    track: &omsi_timetable::Track,
+    len_of: &dyn Fn(&omsi_timetable::TrackEntry) -> Option<f64>,
+) -> Option<Vec<f64>> {
+    let entries: Vec<usize> = trip_station_steps(trip, true, track.entries.len()).into_iter().collect::<Option<_>>()?;
+    if entries.len() < 2 {
+        return None;
+    }
+    let end = *entries.iter().max()?;
+    let mut sum = Vec::with_capacity(end + 2);
+    sum.push(0.0f64);
+    for e in &track.entries[..=end] {
+        sum.push(sum[sum.len() - 1] + len_of(e)?.max(0.0));
+    }
+    let along: Vec<f64> = entries.iter().map(|&e| (sum[e] + sum[e + 1]) / 2.0).collect();
+    (along.windows(2).all(|w| w[1] >= w[0]) && along[along.len() - 1] > along[0]).then_some(along)
+}
+
 /// The length of the leg between two stations that a trip's time is shared out by
-/// ([`TripTimes::new`]): the map's station link between them, else the straight way from the
-/// one stop's object (`from`) to the other's (`to`), else none (it counts 500 m).
+/// ([`TripTimes::new`]) when the way along its track is not known ([`track_along`]): the map's
+/// station link between them, else the straight way from the one stop's object (`from`) to the
+/// other's (`to`), else none (it counts 500 m).
 ///
 /// A trip of OMSI 1 runs on its own track, and its map has no station links (Great Grundorf 2:
 /// one, for none of its 141 trips). Every leg counted the same 500 m, so the stops between two
 /// timed ones were given the time split evenly by their number, not by the way: on line A4
 /// Hong Shing Port, 11 km past the toll plaza, was given the same 6 minutes as the 140 m from
-/// there to the terminus, and was always reached late. The straight way is not the road's,
-/// but it shares the time out much as the road does (Hong Shing Port within a second).
+/// there to the terminus, and was always reached late. Such a trip is timed by its track now,
+/// its entries as long as the map's lanes ([`ScheduleSim::fill_track_lengths`]); the straight
+/// way is what is left when those are not there (Great Grundorf 2's winding roads put it up
+/// to 3 minutes off the road's share).
 pub fn leg_length(link: Option<f64>, from: Option<glam::DVec3>, to: Option<glam::DVec3>) -> Option<f64> {
     link.or_else(|| Some((to? - from?).truncate().length()))
 }

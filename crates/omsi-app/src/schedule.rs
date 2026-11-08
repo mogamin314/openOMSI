@@ -91,8 +91,24 @@ impl Schedule {
         // (the map index places every stop, loaded or not: the trips without station links
         // share their time out by the way between their stops - `leg_length`)
         world.index();
+        let mut sim = ScheduleSim::new(root, &*world.data(), clock);
+        // the trips on tracks of OMSI 1, whose entries say nothing of their length: timed by
+        // the way along them, by the lanes of the whole map (Great Grundorf 2: under a second;
+        // the newer tracks and the station links say it themselves and never read it)
+        if sim.wants_track_lengths() {
+            let began = std::time::Instant::now();
+            let map = world.navigation_map();
+            let mut lanes: HashMap<omsi_sim::traffic::LaneKey, f64> = HashMap::new();
+            for l in &map.lanes {
+                if let Some(k) = l.key {
+                    lanes.entry(k).or_insert(l.length() as f64);
+                }
+            }
+            let n = sim.fill_track_lengths(&|k| lanes.get(&k).copied());
+            log::info!("timetable: {n} trips timed by the way along their tracks ({} lanes of the map, {:.1} s)", lanes.len(), began.elapsed().as_secs_f64());
+        }
         Schedule {
-            sim: ScheduleSim::new(root, &*world.data(), clock),
+            sim,
             next_number: 0,
             fleet_reading: HashMap::new(),
             fleet_ready: Default::default(),
