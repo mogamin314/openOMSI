@@ -927,6 +927,23 @@ impl Cabin {
         flags: Option<&[(bool, bool)]>,
         open: Option<&[bool]>,
     ) -> Option<usize> {
+        self.nearest_with_extra(p, list, avoid, level, flags, open, None)
+    }
+
+    /// `omsi_nearest` with `extra` metres added to the distance of each point of `list`
+    /// (an entry's queue, see `PeopleSim::entry_queues`): the same doors allowed as there,
+    /// only which of them is nearest weighed otherwise.
+    #[allow(clippy::too_many_arguments)]
+    pub fn nearest_with_extra(
+        &self,
+        p: Vec3,
+        list: &[Option<usize>],
+        avoid: bool,
+        level: bool,
+        flags: Option<&[(bool, bool)]>,
+        open: Option<&[bool]>,
+        extra: Option<&[f32]>,
+    ) -> Option<usize> {
         let pts = &self.graph.points;
         let mut best = 1e12f32;
         let mut found: Option<usize> = None;
@@ -936,7 +953,7 @@ impl Cabin {
             if level && !(q.z <= p.z && p.z <= q.z + 2.0) {
                 continue;
             }
-            let d = weighted_dist(p, *q, 5.0);
+            let d = weighted_dist(p, *q, 5.0) + extra.and_then(|e| e.get(k)).copied().unwrap_or(0.0);
             let shut_ok = match open {
                 Some(o) if o.len() >= list.len() && !o[k] => {
                     flags.is_some_and(|f| f.get(k).is_some_and(|f| f.1))
@@ -963,7 +980,7 @@ impl Cabin {
                 }
                 return list.first().copied().flatten();
             }
-            return self.omsi_nearest(p, list, false, level, flags, open);
+            return self.nearest_with_extra(p, list, false, level, flags, open, extra);
         }
         found
     }
