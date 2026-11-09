@@ -223,6 +223,12 @@ impl World {
         self.index().stop_length.get(&id).copied().unwrap_or(30.0)
     }
 
+    /// The map index if it has been built, without building it (the tile streamer asks every
+    /// frame, and must not read the whole map on the window's thread).
+    pub fn index_if_built(&self) -> Option<Arc<MapIndex>> {
+        self.index.lock().clone()
+    }
+
     pub fn index(&self) -> Arc<MapIndex> {
         let mut g = self.index.lock();
         if let Some(ix) = g.as_ref() {
