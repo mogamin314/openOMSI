@@ -70,6 +70,12 @@ pub struct MapIndex {
     /// Tile → the world rectangle (x0, y0, x1, y1) its tile square and its splines (with
     /// room for their width) cover.
     pub covers: HashMap<(i32, i32), [f64; 4]>,
+    /// Tile → the world rectangles of its splines that lie well away from its square (see
+    /// [`spline_reach`]); only tiles that have such splines. The tile streamer loads a tile
+    /// when one of them comes into range, not only its square: GG2 keeps the whole 2.7 km
+    /// Grundorf tunnel in the tile where it begins, and its far end was left without road,
+    /// walls or roof while that tile was out of range.
+    pub reach: HashMap<(i32, i32), Vec<[f64; 4]>>,
     pub tiles_read: usize,
     pub tiles_failed: usize,
     /// Object id → how many passengers get off at it, as Omsi.exe weighs a `[busstop]`'s
@@ -337,6 +343,10 @@ impl MapIndex {
                 let terrain = omsi_map::Terrain::load(&terrain_file(&tile, path)).ok();
                 let origin = DVec2::new(*tx as f64 * tile_size(), *ty as f64 * tile_size());
                 part.covers.insert((*tx, *ty), spline_cover(&tile, origin));
+                let reach = spline_reach(&tile, origin);
+                if !reach.is_empty() {
+                    part.reach.insert((*tx, *ty), reach);
+                }
                 let mut name = |f: &str| {
                     if f.trim().is_empty() {
                         return;
@@ -469,6 +479,7 @@ impl MapIndex {
                         index.objects.insert(id, v);
                     }
                     index.covers.extend(p.covers);
+                    index.reach.extend(p.reach);
                     index.stop_weights.extend(p.stop_weights);
                     index.stop_enter.extend(p.stop_enter);
                     index.stop_side.extend(p.stop_side);
@@ -555,6 +566,41 @@ impl MapIndex {
 
 /// Room for a spline's width on either side of its centre line.
 const SPLINE_HALF_WIDTH: f64 = 50.0;
+
+/// How far a spline must reach out of its tile's square before the tile streamer takes it
+/// into account (half a tile: the splines just over the edge, which most tiles have, change
+/// nothing that matters for when the tile comes in).
+const REACH_MARGIN: f64 = 150.0;
+
+/// The world rectangles (x0, y0, x1, y1), with room for the width, of a tile's splines that
+/// reach more than [`REACH_MARGIN`] out of its square: one per spline, so that a long chain
+/// kept in one tile counts where it runs and not across the whole box around it. The
+/// splines are as the tile places them (a chain's later records follow from its first).
+pub fn spline_reach(tile: &Tile, origin: DVec2) -> Vec<[f64; 4]> {
+    let ts = tile_size();
+    let square = [origin.x, origin.y, origin.x + ts, origin.y + ts];
+    let mut out = Vec::new();
+    for s in tile.splines.iter().filter(|s| !s.deleted && !s.file.trim().is_empty()) {
+        let curve = SplineCurve::from_map(s, origin);
+        let len = if s.length.is_finite() { s.length.clamp(0.0, 5000.0) } else { 0.0 };
+        let steps = (len / 10.0).ceil().max(1.0) as usize;
+        let mut r = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for i in 0..=steps {
+            let p = curve.point_at(len * i as f64 / steps as f64);
+            if p.x.is_finite() && p.y.is_finite() {
+                r = [r[0].min(p.x), r[1].min(p.y), r[2].max(p.x), r[3].max(p.y)];
+            }
+        }
+        if !r[0].is_finite() {
+            continue;
+        }
+        let out_by = (square[0] - r[0]).max(r[2] - square[2]).max(square[1] - r[1]).max(r[3] - square[3]);
+        if out_by > REACH_MARGIN {
+            out.push([r[0] - SPLINE_HALF_WIDTH, r[1] - SPLINE_HALF_WIDTH, r[2] + SPLINE_HALF_WIDTH, r[3] + SPLINE_HALF_WIDTH]);
+        }
+    }
+    out
+}
 
 /// The world rectangle a tile's square and its splines cover. A damaged length is bounded,
 /// so one bad record cannot make a tile a neighbour of the whole map.
@@ -1471,6 +1517,34 @@ mod tests {
         );
         assert_eq!(water_file(&t, &path), base.join(format!("{name}.water")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A chain kept in one tile but laid far out of it counts where it runs (GG2 keeps the
+    /// 2.7 km Grundorf tunnel in tile -5,3); the splines that stay in or just over the square
+    /// add nothing.
+    #[test]
+    fn splines_far_out_of_their_tile_are_its_reach() {
+        let ts = tile_size();
+        let at = |x: f64, y: f64, heading: f64, length: f64| MapSpline {
+            file: "road.sli".into(), pos: [x, y, 10.0], heading, length, ..Default::default()
+        };
+        let tile = Tile {
+            splines: vec![
+                at(150.0, 150.0, 0.0, 100.0),       // inside
+                at(150.0, 250.0, 0.0, 150.0),       // 100 m over the edge
+                at(150.0, 280.0, 0.0, 1000.0),      // on north for a kilometre
+                MapSpline { deleted: true, ..at(150.0, 150.0, 90.0, 2000.0) },
+            ],
+            ..Default::default()
+        };
+        let origin = DVec2::new(2.0 * ts, 3.0 * ts);
+        let reach = spline_reach(&tile, origin);
+        assert_eq!(reach.len(), 1, "{reach:?}");
+        let r = reach[0];
+        let want = [origin.x + 150.0 - SPLINE_HALF_WIDTH, origin.y + 280.0 - SPLINE_HALF_WIDTH, origin.x + 150.0 + SPLINE_HALF_WIDTH, origin.y + 1280.0 + SPLINE_HALF_WIDTH];
+        for (a, b) in r.iter().zip(want) {
+            assert!((a - b).abs() < 1e-6, "{r:?} against {want:?}");
+        }
     }
 
     #[test]
