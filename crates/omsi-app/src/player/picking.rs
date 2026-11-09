@@ -427,6 +427,7 @@ mod reach_tests {
             specular_power: 0.0,
             texture: texture.into(),
             metallic_roughness: None,
+            no_ambient: false,
         };
         let glass = omsi_model::MaterialDef {
             texture: texture.into(),

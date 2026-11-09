@@ -281,7 +281,10 @@ fn shade_enhanced(in: FsIn, puddle_weight: ptr<function, vec2<f32>>, night_glow:
     // Keep the direct response, and weather both colours with the same surface effects.
     // A slot without a texture (ambient.w -1) takes its diffuse colour for both: Omsi.exe's
     // white ambient of every o3d slot under a strong sky turned a coloured model white (#1737).
-    var ambient_albedo = select(tex.rgb * material.ambient.rgb, albedo, material.ambient.w < -0.5 || from_ground);
+    // Not one whose ambient colour is black (an .x slot without a texture): the sky does not
+    // light it, as the ambient light does not in Omsi.exe - GG2's tunnel mouths are dark there.
+    let lit_by_diffuse = material.ambient.w < -0.5 && any(material.ambient.rgb > vec3<f32>(0.0));
+    var ambient_albedo = select(tex.rgb * material.ambient.rgb, albedo, lit_by_diffuse || from_ground);
     // [matl_basecolor] (openOMSI, `PbrFactors`): the texture's colour times the factor, as
     // glTF's base colour factor - the whole colour of a slot without a texture
     if (pbr_set(1u) && !from_ground) {
