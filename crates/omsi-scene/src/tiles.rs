@@ -34,6 +34,13 @@ fn loader_pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// Distance from `p` to the world rectangle `r` (x0, y0, x1, y1), on the ground.
+fn rect_distance(p: DVec3, r: &[f64; 4]) -> f64 {
+    let dx = (r[0] - p.x).max(0.0).max(p.x - r[2]);
+    let dy = (r[1] - p.y).max(0.0).max(p.y - r[3]);
+    (dx * dx + dy * dy).sqrt()
+}
+
 /// Candidates whose tile rectangles may touch `radius` around a center. The exact
 /// circular distance check follows in `missing`.
 fn tile_candidates(
@@ -132,6 +139,9 @@ pub struct Streamer {
     lists_due: Option<std::time::Instant>,
     /// Loaded tiles to be read again (see `reload`).
     stale: hashbrown::HashSet<(i32, i32)>,
+    /// The map index once the world has built it: the tiles whose splines reach far out of
+    /// their square (`MapIndex::reach`) are measured by those too (see `reach_nearest`).
+    index: Option<std::sync::Arc<omsi_world::map_index::MapIndex>>,
 }
 
 /// How long the lists of the world (`World::refresh_tile_lists`) may leave out tiles that
@@ -186,6 +196,7 @@ impl Streamer {
             relieve,
             lists_due: None,
             stale: Default::default(),
+            index: None,
         };
         let first: hashbrown::HashSet<(i32, i32)> = s
             .tiles
@@ -225,6 +236,22 @@ impl Streamer {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// Distance from the nearest of `centers` to what tile (tx, ty) draws: its square, or a
+    /// spline of it that runs far outside it, whichever is nearer. A map may keep a long
+    /// chain in the tile where it begins (GG2's Grundorf tunnel, 2.7 km, in tile -5,3); taken
+    /// by its square alone, that tile was out of range at the chain's far end, and the road,
+    /// the walls and the roof there were missing.
+    fn reach_nearest(&self, centers: &[DVec3], tx: i32, ty: i32) -> f64 {
+        let square = Self::nearest(centers, tx, ty);
+        let Some(rects) = self.index.as_ref().and_then(|ix| ix.reach.get(&(tx, ty))) else {
+            return square;
+        };
+        rects
+            .iter()
+            .flat_map(|r| centers.iter().map(move |c| rect_distance(*c, r)))
+            .fold(square, f64::min)
+    }
+
     /// Read tiles `keys` again (a chrono scenario changed them, the season's textures
     /// changed): those loaded go and come back with the next batches. `None`: every loaded
     /// tile. They go in the frames after, the farthest first and as many a frame as the
@@ -258,26 +285,39 @@ impl Streamer {
     fn missing(&self, centers: &[DVec3]) -> Vec<(f64, (i32, i32, PathBuf))> {
         let loaded: hashbrown::HashSet<(i32, i32)> =
             self.world.loaded_tiles().into_iter().collect();
-        let in_range: Vec<&(i32, i32, PathBuf)> = tile_candidates(
+        let mut candidates = tile_candidates(
             &self.tile_lookup,
             self.tiles.len(),
             centers,
             self.load_radius,
-        )
-        .into_iter()
-        .map(|i| &self.tiles[i])
-        .filter(|t| Self::nearest(centers, t.0, t.1) <= self.load_radius)
-        .collect();
+        );
+        // (and the few tiles whose splines reach far out of them: their squares may lie
+        // well beyond the radius)
+        if let Some(ix) = &self.index {
+            for k in ix.reach.keys() {
+                if let Some(v) = self.tile_lookup.get(k) {
+                    candidates.extend_from_slice(v);
+                }
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+        }
+        let in_range: Vec<(f64, &(i32, i32, PathBuf))> = candidates
+            .into_iter()
+            .map(|i| &self.tiles[i])
+            .map(|t| (self.reach_nearest(centers, t.0, t.1), t))
+            .filter(|(d, _)| *d <= self.load_radius)
+            .collect();
         // (the area the parked cars of the options' cap are spread over)
         self.world.set_parked_area(in_range.len());
         let mut out: Vec<(f64, (i32, i32, PathBuf))> = in_range
             .into_iter()
-            .filter(|t| {
+            .filter(|(_, t)| {
                 !loaded.contains(&(t.0, t.1))
                     && !self.requested.contains(&(t.0, t.1))
                     && !self.failed.contains(&(t.0, t.1))
             })
-            .map(|t| (Self::nearest(centers, t.0, t.1), t.clone()))
+            .map(|(d, t)| (d, t.clone()))
             .collect();
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         out
@@ -296,6 +336,8 @@ impl Streamer {
         audio: Option<&omsi_audio::AudioEngine>,
     ) -> bool {
         let mut changed = false;
+        // (the index comes with the first tiles placed, and again after a chrono change)
+        self.index = self.world.index_if_built();
         let first_area = self.initial.is_some();
         while let Ok((asked, prepared, stats, secs)) = self.rx.try_recv() {
             self.inflight = false;
@@ -351,7 +393,7 @@ impl Streamer {
             if initial && self.initial_upload.as_ref().map(|(k, _)| *k) != Some(key) {
                 self.initial_upload = Some((key, std::time::Instant::now()));
             }
-            if !initial && Self::nearest(centers, key.0, key.1) > self.unload_radius {
+            if !initial && self.reach_nearest(centers, key.0, key.1) > self.unload_radius {
                 // gone out of range while it was being prepared: what it already holds on
                 // the GPU goes back with it
                 self.requested.remove(&key);
@@ -449,12 +491,7 @@ impl Streamer {
                 let now_loaded: hashbrown::HashSet<(i32, i32)> = loaded.iter().copied().collect();
                 self.stale.retain(|k| now_loaded.contains(k));
             }
-            let mut far: Vec<(f64, (i32, i32))> = loaded
-                .into_iter()
-                .filter(|k| !self.requested.contains(k))
-                .map(|k| (Self::nearest(centers, k.0, k.1), k))
-                .filter(|(d, k)| *d > self.unload_radius || self.stale.contains(k))
-                .collect();
+            let mut far: Vec<(f64, (i32, i32))> = loaded.into_iter().filter(|k| !self.requested.contains(k)).map(|k| (self.reach_nearest(centers, k.0, k.1), k)).filter(|(d, k)| *d > self.unload_radius || self.stale.contains(k)).collect();
             far.sort_by(|a, b| b.0.total_cmp(&a.0));
             for (_, key) in far {
                 if unloaded > 0 && std::time::Instant::now() >= unload_deadline {
@@ -682,6 +719,15 @@ mod tests {
             Duration::from_secs(60),
             Some(Duration::from_secs(30))
         ));
+    }
+
+    #[test]
+    fn rect_distance_is_zero_inside_and_straight_or_to_the_corner_outside() {
+        let r = [0.0, 0.0, 100.0, 50.0];
+        assert_eq!(rect_distance(DVec3::new(40.0, 20.0, 9.0), &r), 0.0);
+        assert_eq!(rect_distance(DVec3::new(130.0, 20.0, 0.0), &r), 30.0);
+        assert_eq!(rect_distance(DVec3::new(40.0, -10.0, 0.0), &r), 10.0);
+        assert_eq!(rect_distance(DVec3::new(103.0, 54.0, 0.0), &r), 5.0);
     }
 
     #[test]

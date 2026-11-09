@@ -182,6 +182,24 @@ pub(crate) fn load_open_world(
             }
         }
     }
+    // and the tiles kept far away whose splines run here (a long chain stored in the tile
+    // where it begins: GG2's Grundorf tunnel; see `MapIndex::reach`)
+    if let Some(r) = radius {
+        let near = (r as f64 + 0.5) * omsi_map::tile_size();
+        let index = world.index();
+        let reaches = |rects: &Vec<[f64; 4]>| {
+            rects.iter().any(|q| {
+                let dx = (q[0] - center.x).max(0.0).max(center.x - q[2]);
+                let dy = (q[1] - center.y).max(0.0).max(center.y - q[3]);
+                (dx * dx + dy * dy).sqrt() <= near
+            })
+        };
+        for t in world.select_tiles(None, None) {
+            if !tiles.iter().any(|x| (x.0, x.1) == (t.0, t.1)) && index.reach.get(&(t.0, t.1)).is_some_and(reaches) {
+                tiles.push(t);
+            }
+        }
+    }
     log::info!("map {}: loading {} tiles", world.global.name, tiles.len());
     let stats = world.build_scene(renderer, scene, &tiles)?;
     // OMSI_CHURN=x,y (a point a few tiles away): the tiles around that point are loaded,
