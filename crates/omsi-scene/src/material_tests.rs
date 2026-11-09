@@ -20,6 +20,7 @@ fn d3d_material_colours() {
         specular_power: 96.0,
         texture: "int_glass.tga".into(),
         metallic_roughness: None,
+        no_ambient: false,
     };
     let (color, emissive, specular, ambient) = d3d_material(&m, None, true);
     // textured: the texture's alpha alone counts
@@ -30,6 +31,13 @@ fn d3d_material_colours() {
     assert_eq!(ambient, [1.0; 3]);
     // untextured: the material's alpha
     assert_eq!(d3d_material(&m, None, false).0[3], 0.0);
+    // an .x slot without a texture keeps D3DX's black ambient (Omsi.exe 0x7c6e3c)
+    let bare_x = omsi_o3d::Material { no_ambient: true, ..Default::default() };
+    assert_eq!(d3d_material(&bare_x, None, false).3, [0.0; 3]);
+    // ... and a [matl_allcolor] still sets its own
+    let mut lit = [1.0; 14];
+    lit[4..7].copy_from_slice(&[0.5, 0.5, 0.5]);
+    assert_eq!(d3d_material(&bare_x, Some(lit), false).3, [0.5; 3]);
     // no specular colour, no highlight whatever the power
     let plain = omsi_o3d::Material {
         specular_power: 25.0,

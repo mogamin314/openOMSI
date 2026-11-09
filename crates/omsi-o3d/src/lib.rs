@@ -43,6 +43,10 @@ pub struct Material {
     /// metallic-roughness texture: the enhanced picture takes them as `[matl_metallic]` and
     /// `[matl_roughness]` (see docs/PBR.md). None for the other formats.
     pub metallic_roughness: Option<[f32; 2]>,
+    /// The slot takes no ambient light: an `.x` slot without a texture. D3DX leaves an `.x`
+    /// material's ambient colour black, and Omsi.exe makes it white only where the slot
+    /// names a texture (0x7c6e3c..0x7c6e5b); every `.o3d` slot gets a white one (0x7c62f8).
+    pub no_ambient: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +106,7 @@ impl Default for Material {
             specular_power: 1.0,
             texture: String::new(),
             metallic_roughness: None,
+            no_ambient: false,
         }
     }
 }
@@ -273,6 +278,7 @@ pub fn parse_o3d(bytes: &[u8]) -> Result<Mesh, O3dError> {
                         specular_power,
                         texture,
                         metallic_roughness: None,
+                        no_ambient: false,
                     });
                 }
             }
