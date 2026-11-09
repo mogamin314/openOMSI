@@ -625,8 +625,10 @@ impl BusService {
     /// Arrived at the front stop: what now.
     fn arrive(&mut self, ctx: &Ctx, depart: f64, at: (usize, f32)) {
         if omsi_cfg::flags::OMSI_DEBUG_STOPS.is_set() {
+            // (and how late against the timetable's departure there: what the traffic made it lose)
+            let late = (ctx.day_time - depart + 43_200.0).rem_euclid(86_400.0) - 43_200.0;
             log::info!(
-                "t={:.1}: timetable bus {} serves its stop {:?}",
+                "t={:.1}: timetable bus {} serves its stop {:?}, {late:+.0} s against its departure",
                 ctx.day_time,
                 ctx.id,
                 self.stops.front().map(|s| s.id)
