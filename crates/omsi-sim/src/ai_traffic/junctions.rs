@@ -1368,7 +1368,7 @@ impl TrafficSim {
                             by = by.or(Some(o.id));
                             hold(true, o.id, Hold::Body, &mut holds, &mut stop_at);
                             if explain {
-                                why.push(format!("car {} in the crossing of lanes {l}/{m}", o.id));
+                                why.push(format!("car {} in the crossing of lanes {l}/{m} ({theirs_in:.2} m in, this one {mine_in:.2} m)", o.id));
                             }
                         }
                         continue;
