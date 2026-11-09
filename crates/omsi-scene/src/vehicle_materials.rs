@@ -113,7 +113,9 @@ pub(super) fn d3d_material(
     textured: bool,
 ) -> ([f32; 4], [f32; 3], [f32; 4], [f32; 3]) {
     // (the ambient colour: Omsi.exe gives every o3d slot a white one, 0x7c62f8, and a
-    // textured .x slot too, 0x7c6d2d; a [matl_allcolor] sets its own)
+    // textured .x slot too, 0x7c6e45; an .x slot without a texture keeps the black one
+    // D3DX loads it with, so the ambient light leaves it dark - GG2's tunnel mouths, which
+    // were white walls; a [matl_allcolor] sets its own)
     let (diffuse, emissive, specular, power, ambient) = match allcolor {
         Some(v) => (
             [v[0], v[1], v[2], v[3]],
@@ -127,7 +129,7 @@ pub(super) fn d3d_material(
             m.emissive,
             m.specular,
             m.specular_power,
-            [1.0; 3],
+            if m.no_ambient { [0.0; 3] } else { [1.0; 3] },
         ),
     };
     let clamp01 = |x: f32| {

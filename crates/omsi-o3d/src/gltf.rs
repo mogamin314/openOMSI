@@ -76,6 +76,7 @@ pub fn parse_glb_or_gltf(bytes: &[u8], path: &Path) -> Result<Mesh, O3dError> {
             specular_power: 1.0,
             texture,
             metallic_roughness,
+            no_ambient: false,
         });
     }
     let default_material = b.mesh.materials.len() as u16;
