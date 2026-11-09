@@ -72,6 +72,21 @@ pub fn too_close_to_pull_out(
         && t_j < t_clear + 1.0
 }
 
+/// How close (m) to a meeting place a front counts as in it: the other car's, and this one's.
+pub const IN_MEETING: f32 = 0.3;
+
+/// Two cars, each with its front `mine_in` and `theirs_in` metres into a meeting place (less
+/// than zero: short of it): does this one (`me`) go on first? The one further in, a tie to
+/// the higher number - and a front counts as in from `IN_MEETING` short of the place, for
+/// this car as for the other. Counted in only once past it (while the other counted from
+/// 0.3 m short), two cars that both stopped in the last 0.3 m before a meeting place each
+/// saw the other in it and neither went: two at Great Grundorf 2's merge of lanes 14880 and
+/// 14883 stood for three minutes, and the queues behind them with them, until both were
+/// taken off. Of two in it, one always goes.
+pub fn further_in(mine_in: f32, theirs_in: f32, me: u64, other: u64) -> bool {
+    mine_in >= -IN_MEETING && (mine_in > theirs_in + IN_MEETING || ((mine_in - theirs_in).abs() <= IN_MEETING && me > other))
+}
+
 /// Distance (m) a driver at `v` m/s needs to stop with firm braking: what decides whether
 /// a driver who gives way by a sign (a lower `[rule] priority`, an entry to a ring) can
 /// still stop before the meeting place - an early claim of his does not take the right of
@@ -1355,15 +1370,12 @@ impl TrafficSim {
                                 .unwrap_or(false));
                     // (it arrives in `t_j` seconds)
                     let t_j = crossing_arrival(&o.state, theirs, claimed, waits_short, stalled);
-                    if is_on && theirs <= 0.3 {
+                    if is_on && theirs <= IN_MEETING {
                         // in the meeting place right now: unless this car is further in
                         // already (then it is the other one that has to wait)
                         let mine_in = -my_room;
                         let theirs_in = -theirs;
-                        let ahead = mine_in > 0.0
-                            && (mine_in > theirs_in + 0.3
-                                || ((mine_in - theirs_in).abs() <= 0.3 && me_id > o.id));
-                        if !ahead {
+                        if !further_in(mine_in, theirs_in, me_id, o.id) {
                             hard = true;
                             by = by.or(Some(o.id));
                             hold(true, o.id, Hold::Body, &mut holds, &mut stop_at);

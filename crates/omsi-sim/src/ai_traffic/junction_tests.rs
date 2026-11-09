@@ -1444,3 +1444,26 @@ fn a_driver_standing_at_his_line_can_still_stop() {
     // of two close in time, the one standing at its line does not go first for it
     assert!(goes_first((1.0, 8.0, 4.0, 9), (1.4, 0.6, 0.0, 1)));
 }
+
+/// Of two cars both in a meeting place (each front no more than `IN_MEETING` short of it),
+/// exactly one goes on first, whatever their depths and numbers - two that both stopped in
+/// the last 0.3 m before it used to hold each other for good (Great Grundorf 2, lanes 14880
+/// and 14883). A car short of it never goes before one in it.
+#[test]
+fn of_two_in_a_meeting_place_one_goes() {
+    use super::junctions::{further_in, IN_MEETING};
+    let depths = [-IN_MEETING, -0.2, -0.05, 0.0, 0.1, 0.25, 0.3, 0.31, 0.6, 2.0, 7.0];
+    for &a in &depths {
+        for &b in &depths {
+            for (ma, mb) in [(1u64, 2u64), (2, 1)] {
+                let (ga, gb) = (further_in(a, b, ma, mb), further_in(b, a, mb, ma));
+                assert!(ga != gb, "depths {a} / {b}, ids {ma} / {mb}: {ga} {gb}");
+            }
+        }
+    }
+    // the case that held: both 0.1 m short
+    assert!(further_in(-0.1, -0.1, 2, 1) && !further_in(-0.1, -0.1, 1, 2));
+    // one short of it, the other well in: the one in goes
+    assert!(!further_in(-2.0, 1.0, 9, 1));
+    assert!(further_in(1.0, -0.2, 1, 9));
+}
