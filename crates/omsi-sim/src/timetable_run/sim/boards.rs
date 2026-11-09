@@ -614,6 +614,42 @@ pub(crate) mod tests {
         );
     }
 
+    /// The player drives a tour on a day the timetable does not run it (Great Grundorf 2's
+    /// circular line 66, Sundays only, taken on a Thursday): its stops get the people for
+    /// it all the same; another tour off today still brings nobody.
+    #[test]
+    fn people_turn_up_for_the_players_tour_on_a_day_it_does_not_run() {
+        let mut sim = schedule();
+        sim.day_bits = (1 << 3, 256);
+        // trip 0: the circle, trip 1: another tour's, elsewhere
+        for (line, stations) in [("66", vec![1, 2, 3]), ("67", vec![4, 5])] {
+            sim.data.trips.push(omsi_timetable::Trip { terminus: "Ring".into(), line: line.into(), stations, ..Default::default() });
+        }
+        for (id, name) in [(1, "Bahnhof"), (2, "Rally"), (3, "Bahnhof"), (4, "Markt"), (5, "Kirche")] {
+            sim.data.bus_stops.push(omsi_timetable::BusStopEntry { name: name.into(), object_id: id, ..Default::default() });
+        }
+        let times = |n: usize| TripTimes {
+            stations: (0..n).map(|k| (k as f64 * 300.0, k as f64 * 300.0)).collect(),
+            stops: vec![true; n],
+            duration: (n - 1) as f64 * 300.0,
+            ..Default::default()
+        };
+        sim.times = vec![vec![times(3)], vec![times(2)]];
+        let sundays = (1 << 6) | 256 | 512;
+        let d = |trip: usize, line: &str| Departure {
+            time: 41_400.0, trip, profile: 0, line: line.into(), ai_group: "depot".into(), tour: "01".into(), mask: sundays, spawned: false, yesterday: false,
+        };
+        sim.departures = vec![d(0, "66"), d(1, "67")];
+        let now = sim.day_base + 41_760.0;
+        assert!(sim.due_destinations(now).values().all(|s| s.is_empty()), "nobody waits for a tour off today");
+        sim.reserve_tour("66", "01");
+        let due = sim.due_destinations(now);
+        // (the stop of the same name further on is no destination from the first)
+        assert_eq!(due.get(&1), Some(&HashSet::from(["Rally".to_string()])));
+        assert_eq!(due.get(&2), Some(&HashSet::from(["Bahnhof".to_string()])));
+        assert!(due.get(&4).is_none_or(|s| s.is_empty()), "line 67 is still off today");
+    }
+
     #[test]
     fn departure_boards_keep_timetable_text_for_ai_players_and_pages() {
         let mut sim = schedule();
