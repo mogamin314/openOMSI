@@ -49,7 +49,10 @@ impl ScheduleSim {
             if d.time > tod + PAX_SPAWN_AHEAD {
                 break;
             }
-            if !self.runs(i) {
+            // (a tour a player drives counts whatever days the timetable runs it on: Great
+            // Grundorf 2's line 66 runs on Sundays only, and driven on a Thursday its stops
+            // stood empty all day)
+            if !self.runs(i) && !self.is_player_tour(i) {
                 continue;
             }
             let tt = self.times_of(i);
