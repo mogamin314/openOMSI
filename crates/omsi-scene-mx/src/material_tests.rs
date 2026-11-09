@@ -20,6 +20,7 @@ fn d3d_material_colours() {
         specular_power: 96.0,
         texture: "int_glass.tga".into(),
         metallic_roughness: None,
+        no_ambient: false,
     };
     let (color, emissive, specular, ambient) = d3d_material(&m, None, true);
     // textured: the texture's alpha alone counts

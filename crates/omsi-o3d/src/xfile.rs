@@ -891,6 +891,8 @@ fn parse_material(t: &mut Tok) -> Result<(Option<String>, Material), O3dError> {
             specular,
             emissive,
             specular_power: power,
+            // (Omsi.exe's test is the file name's string being empty, 0x7c6e3c)
+            no_ambient: texture.is_empty(),
             texture,
             metallic_roughness: None,
         },
@@ -1049,6 +1051,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0, 1]
         );
+    }
+
+    /// An `.x` slot without a texture takes no ambient light (D3DX loads it black, and
+    /// Omsi.exe whitens only the textured ones): GG2's `tunnelhole.x`.
+    #[test]
+    fn untextured_x_slot_has_no_ambient() {
+        let mesh = material_test_mesh(
+            r#"
+            Material { 1;1;1;1;; 50; 0.5;0.5;0.5;; 0;0;0;; }
+            Material { 1;1;1;1;; 50; 0.5;0.5;0.5;; 0;0;0;; TextureFilename { "housing4.tga"; } }
+        "#,
+        );
+        let parsed = parse_x(format!("xof 0303txt 0032
+{mesh}").as_bytes()).unwrap();
+        assert!(parsed.materials[0].no_ambient);
+        assert!(!parsed.materials[1].no_ambient);
+        assert_eq!(parsed.materials[1].texture, "housing4.tga");
     }
 
     /// A Blender export: the root frame swaps Y and Z, the child frame scales, turns about
