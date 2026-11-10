@@ -276,3 +276,30 @@ fn the_ai_paints_are_drawn_from_every_scheme_of_the_type() {
         "the same on 32 and 64 bits: the hash is reduced as a u64"
     );
 }
+
+/// The streets around the player carry at most `CARS_PER_LANE_KM` random cars per km of
+/// street lane starting within the radius, and no car is put at the end of a queue.
+#[test]
+fn the_road_caps_the_cars_and_a_queue_takes_none() {
+    assert_eq!(density::road_capacity(1000.0), 25);
+    assert_eq!(density::road_capacity(8260.0), 207);
+    assert_eq!(density::road_capacity(0.0), 0);
+    // one player: the cars further off count with the ones asked for; a LAN host's centre
+    // counts only its own
+    assert_eq!(density::capped_target(300, 4000.0, Some(40)), 140);
+    assert_eq!(density::capped_target(300, 4000.0, None), 100);
+    assert_eq!(density::capped_target(50, 8000.0, Some(10)), 50, "under the cap: as asked");
+    let f = Fixture::new();
+    let mut t = road(&f);
+    let start = t.net.lanes[0].start();
+    let len = t.net.lanes[0].length() as f64;
+    assert!((t.lane_metres_near(start, 400.0) - len).abs() < 1e-6, "the lane starting here counts whole");
+    assert_eq!(t.lane_metres_near(start + DVec3::new(5000.0, 0.0, 0.0), 400.0), 0.0);
+    let id = add_car(&mut t, &f, 1, 200.0, 0.0);
+    let at = t.cars.iter().find(|c| c.id == id).unwrap().vehicle.position;
+    let (near, far) = (at + DVec3::new(0.0, 30.0, 0.0), at + DVec3::new(0.0, 60.0, 0.0));
+    assert!(!t.jammed_at(near), "a car that has only just stopped");
+    t.cars.iter_mut().find(|c| c.id == id).unwrap().stopped = admission::JAM_STOOD + 1.0;
+    assert!(t.jammed_at(near));
+    assert!(!t.jammed_at(far));
+}

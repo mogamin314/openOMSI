@@ -76,6 +76,11 @@ pub enum Verdict {
     Retry(Retry),
 }
 
+/// A car this near (m) that has stood longer than `JAM_STOOD` (s) makes a place jammed
+/// (`TrafficSim::jammed_at`).
+pub const JAM_REACH: f64 = 40.0;
+pub const JAM_STOOD: f32 = 20.0;
+
 /// Requests the queue holds at most, and looks at in one pass at most.
 pub const QUEUE_CAP: usize = 256;
 pub const EXAMINE_PER_PASS: usize = 64;
@@ -411,6 +416,27 @@ impl TrafficSim {
                 .count();
             (self.max_scheduled as usize).saturating_sub(on)
         })
+    }
+
+    /// The length (m) of the street lanes that random cars use (`dormant::street_lane_weight`)
+    /// starting within `radius` of `center`.
+    pub fn lane_metres_near(&self, center: DVec3, radius: f64) -> f64 {
+        self.net
+            .lanes_starting_near(center, radius)
+            .into_iter()
+            .map(|i| &self.net.lanes[i])
+            .filter(|l| dormant::street_lane_weight(l).is_some() && (l.start() - center).truncate().length() < radius)
+            .map(|l| l.length() as f64)
+            .sum()
+    }
+
+    /// Whether a car stands in a queue near `p`: one within `JAM_REACH` that has stood
+    /// longer than `JAM_STOOD`. No car is put there (new or woken): it would only stand at
+    /// the end of the queue. On Ahlheim 5 with the traffic option at 300, cars kept coming
+    /// into streets that had stood for minutes, until nine in ten cars around the player
+    /// stood.
+    pub fn jammed_at(&self, p: DVec3) -> bool {
+        self.cars.iter().any(|c| c.stopped > JAM_STOOD && (c.vehicle.position - p).truncate().length() < JAM_REACH)
     }
 
     /// Whether the vehicle bodies on the road leave a gap at `p` (`SPAWN_GAP`), and nobody
