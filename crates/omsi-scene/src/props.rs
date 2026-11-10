@@ -1187,6 +1187,21 @@ impl World {
             texture_usage
         };
         memo.in_use = usage;
+        // (in the log once as the card goes over its bound, and once as it has room again:
+        // the status lines tell the textures' bytes alone, and a player's "the textures turned
+        // blurry" could not be told apart from the driver's budget falling)
+        if (card_over > 0) != memo.card_over {
+            memo.card_over = card_over > 0;
+            let mb = |b: u64| b / 1_000_000;
+            log::info!(
+                "texture budget: the game holds {} MB on the card, {} MB allowed (the driver's budget {}, the video memory setting {}); textures {} MB, meshes {}, the rest {}{}",
+                mb(card.total()), mb(card_cap),
+                card.budget.map_or_else(|| "-".to_string(), |b| format!("{} MB", mb(b))),
+                if video_limit == 0 { "-".to_string() } else { format!("{} MB", mb(video_limit)) },
+                mb(card.textures), mb(card.meshes), mb(card.other),
+                if card_over > 0 { ": the textures give way" } else { ": room again" },
+            );
+        }
         if pass == BudgetPass::AfterStreaming && usage <= limit && !memo.resume {
             // (the bytes are all a forced look is for: the restores wait for the second's)
             return 0;
@@ -1719,6 +1734,8 @@ pub(super) struct BudgetMemo {
     room: u64,
     centers: Vec<DVec3>,
     pub(super) in_use: u64,
+    /// The card was over its bound at the last look (see the log line).
+    card_over: bool,
 }
 
 impl BudgetMemo {
