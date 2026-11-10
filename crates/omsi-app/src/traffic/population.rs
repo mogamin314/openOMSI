@@ -299,6 +299,8 @@ impl Traffic {
             }
         }
         let far = self.sim.spawn_radius * DESPAWN_FACTOR;
+        let stats_from = pop_stats::due().then(std::time::Instant::now);
+        let (mut removed_gone, mut removed_far, mut removed_unloaded) = (0usize, 0usize, 0usize);
         self.advance_dormant();
         // the cars somebody stands behind
         let queued: std::collections::HashSet<u64> = self
@@ -422,6 +424,20 @@ impl Traffic {
             } else {
                 false
             };
+            if remove && stats_from.is_some() {
+                let kind = if loose {
+                    "released"
+                } else if sleeps_instead && !at_end {
+                    "sleep"
+                } else if unloaded || at_edge {
+                    "unloaded"
+                } else if c.gone {
+                    "gone"
+                } else {
+                    "far"
+                };
+                pop_stats::event(kind, self.sim.time, p, center, c.stopped, &self.sim.cars);
+            }
             if remove && loose {
                 let c = self.sim.leave_scene(i);
                 self.drop_sounds(c.id);
@@ -432,11 +448,12 @@ impl Traffic {
                 self.drop_sounds(id);
                 self.events.push(TrafficEvent::Released { id });
             } else if remove {
-                let cause = if unloaded || at_edge {
-                    Removal::Unloaded
-                } else {
-                    Removal::Finished
-                };
+                let cause = if unloaded || at_edge { Removal::Unloaded } else { Removal::Finished };
+                match (unloaded || at_edge, self.sim.cars[i].gone) {
+                    (true, _) => removed_unloaded += 1,
+                    (false, true) => removed_gone += 1,
+                    (false, false) => removed_far += 1,
+                }
                 let c = self.sim.take_off(i, cause);
                 if c.is_bus() && (unloaded || at_edge) {
                     self.sim.removed_scheduled.push(c.id);
@@ -515,10 +532,13 @@ impl Traffic {
         let street_target =
             (self.sim.target as f32 * density * road_scale(&near_density)).round() as usize;
         // the cars that come into range again, where they have got to
+        let dormant_before = self.sim.dormant.len();
         self.wake_dormant(world, center, street_target);
+        let woken = dormant_before - self.sim.dormant.len();
         // the whole map's population: as dense as around the player, on every street the
         // map has shown so far (sleeping where the player is not)
         self.fill_map(center, street_target);
+        let cars_before = self.sim.cars.len();
         for (kind, target) in [
             (LaneKind::Street, street_target),
             (LaneKind::Air, if has_air { 3 } else { 0 }),
@@ -532,6 +552,28 @@ impl Traffic {
             self.populate_kind(world, center, kind, target);
         }
         self.populate_lan_centers(world, center, street_target);
+        if let Some(t0) = stats_from {
+            let row = pop_stats::Row {
+                time: self.sim.time as f64,
+                center,
+                target: street_target,
+                density,
+                road: road_scale(&near_density),
+                spawned: self.sim.cars.len().saturating_sub(cars_before),
+                woken,
+                slept: asleep,
+                removed: [removed_gone, removed_far, removed_unloaded],
+                dormant: self.sim.dormant.len(),
+                wall: t0.elapsed().as_secs_f64(),
+                lane_km: self.sim.net.lanes_starting_near(center, self.sim.spawn_radius).into_iter()
+                    .filter_map(|i| omsi_sim::ai_traffic::dormant::street_lane_weight(&self.sim.net.lanes[i]).map(|w| (i, w)))
+                    .filter(|(i, _)| (self.sim.net.lanes[*i].start() - center).truncate().length() < self.sim.spawn_radius)
+                    .map(|(i, _)| self.sim.net.lanes[i].length() as f64)
+                    .sum::<f64>() / 1000.0,
+                retried: self.sim.admission.retried,
+            };
+            pop_stats::write(row, &self.sim.cars, self.sim.spawn_radius, far);
+        }
         if !self.sim.initial {
             self.pull_out_parked(world, center);
             self.park_in(world, center);
@@ -903,7 +945,14 @@ impl Traffic {
                     .map(|i| (i.width, i.height, i.rgba))
             });
         }
+        let (woken, timetable) = (id.is_some(), bus.is_some());
         let id = self.place_car(vehicle, kind, lane, s, ty, seed, scheme, id, speed, bus);
+        if kind == LaneKind::Street && !timetable && pop_stats::due() {
+            if let Some(c) = self.sim.cars.last() {
+                let at = if self.sim.initial { "initial" } else if woken { "wake" } else { "spawn" };
+                pop_stats::event(at, self.sim.time, c.vehicle.position, center, 0.0, &self.sim.cars);
+            }
+        }
         if self.sim.debug_population && kind == LaneKind::Street {
             let v = self.sim.viewer;
             let pos = self.sim.cars[self.sim.cars.len() - 1].vehicle.position;
@@ -1086,6 +1135,108 @@ mod stuck_bus_tests {
         assert!(!stuck_in_jam(300.0, true, false, false, || true));
         assert!(!stuck_in_jam(300.0, false, true, false, || true));
         assert!(!stuck_in_jam(300.0, false, false, false, || false));
+    }
+}
+
+/// `OMSI_POPULATION_STATS=<file.csv>`: a line every population (2 s of game time): where
+/// the player is, the number asked for there, the cars around (within the spawn radius,
+/// standing over 30 s, given up), how they bunch (the most in one 100 m square), how many
+/// came and went since, and the wall time the population and the game since took.
+mod pop_stats {
+    use glam::DVec3;
+    use std::io::Write;
+
+    pub(super) struct Row {
+        pub time: f64,
+        pub center: DVec3,
+        pub target: usize,
+        pub density: f32,
+        pub road: f32,
+        pub spawned: usize,
+        pub woken: usize,
+        pub slept: usize,
+        /// Given up, out of range, with their ground.
+        pub removed: [usize; 3],
+        pub dormant: usize,
+        /// Seconds the population itself took.
+        pub wall: f64,
+        /// Kilometres of street lane starting within the spawn radius (that random cars use).
+        pub lane_km: f64,
+        /// Requests put back so far: someone would see it, no gap (cumulative).
+        pub retried: [u64; 2],
+    }
+
+    struct Out {
+        file: std::fs::File,
+        last: Option<(std::time::Instant, f64)>,
+    }
+
+    static OUT: std::sync::Mutex<Option<Out>> = std::sync::Mutex::new(None);
+
+    pub(super) fn due() -> bool {
+        omsi_cfg::flags::OMSI_POPULATION_STATS.is_set()
+    }
+
+    pub(super) fn write(r: Row, cars: &[omsi_sim::ai_traffic::model::AiCar], radius: f64, far: f64) {
+        let mut out = OUT.lock().unwrap_or_else(|e| e.into_inner());
+        if out.is_none() {
+            let Some(path) = omsi_cfg::flags::OMSI_POPULATION_STATS.os() else { return };
+            let Ok(mut file) = std::fs::File::create(path) else { return };
+            let _ = writeln!(file, "time,x,y,target,density,road,cars,near,near_stood30,near_gone,near_moving,within_far,beyond_far,max_cell,top3_share,spawned,woken,slept,removed_gone,removed_far,removed_unloaded,dormant,populate_ms,wall_per_game_s,lane_km,retried_visible,retried_nogap");
+            *out = Some(Out { file, last: None });
+        }
+        let Some(o) = out.as_mut() else { return };
+        let now = std::time::Instant::now();
+        let pace = o.last.map(|(w, t)| (now - w).as_secs_f64() / (r.time - t).max(1e-3)).unwrap_or(0.0);
+        o.last = Some((now, r.time));
+        let street: Vec<&omsi_sim::ai_traffic::model::AiCar> = cars.iter().filter(|c| !c.is_bus()).collect();
+        let dist = |c: &omsi_sim::ai_traffic::model::AiCar| (c.vehicle.position - r.center).truncate().length();
+        let near: Vec<_> = street.iter().filter(|c| dist(c) < radius).collect();
+        let stood30 = near.iter().filter(|c| c.stopped > 30.0).count();
+        let gone = near.iter().filter(|c| c.gone).count();
+        let moving = near.iter().filter(|c| c.state.speed > 2.0).count();
+        let within_far = street.iter().filter(|c| dist(c) < far).count();
+        let beyond = street.len() - within_far;
+        let mut cells: std::collections::HashMap<(i64, i64), usize> = std::collections::HashMap::new();
+        for c in &near {
+            let p = c.vehicle.position;
+            *cells.entry(((p.x / 100.0).floor() as i64, (p.y / 100.0).floor() as i64)).or_default() += 1;
+        }
+        let mut counts: Vec<usize> = cells.into_values().collect();
+        counts.sort_unstable_by(|a, b| b.cmp(a));
+        let top3: usize = counts.iter().take(3).sum();
+        let share = if near.is_empty() { 0.0 } else { top3 as f64 / near.len() as f64 };
+        let _ = writeln!(
+            o.file,
+            "{:.0},{:.0},{:.0},{},{:.2},{:.2},{},{},{},{},{},{},{},{},{:.2},{},{},{},{},{},{},{},{:.2},{:.3},{:.2},{},{}",
+            r.time, r.center.x, r.center.y, r.target, r.density, r.road, street.len(), near.len(), stood30, gone, moving,
+            within_far, beyond, counts.first().copied().unwrap_or(0), share, r.spawned, r.woken, r.slept,
+            r.removed[0], r.removed[1], r.removed[2], r.dormant, r.wall * 1000.0, pace, r.lane_km, r.retried[0], r.retried[1],
+        );
+    }
+
+    static EVENTS: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
+
+    /// A car came or went (`kind`: initial, spawn, wake, sleep, gone, far, unloaded) at `pos`,
+    /// having stood `stopped` s: into `<file>_events.csv`, with how many cars are in its 100 m
+    /// square and how many of them have stood over 30 s.
+    pub(super) fn event(kind: &str, time: f32, pos: DVec3, center: DVec3, stopped: f32, cars: &[omsi_sim::ai_traffic::model::AiCar]) {
+        let mut out = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        if out.is_none() {
+            let Some(path) = omsi_cfg::flags::OMSI_POPULATION_STATS.os() else { return };
+            let mut path = std::path::PathBuf::from(path);
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            path.set_file_name(format!("{stem}_events.csv"));
+            let Ok(mut file) = std::fs::File::create(path) else { return };
+            let _ = writeln!(file, "time,kind,x,y,dist,stopped,cell_cars,cell_standing");
+            *out = Some(file);
+        }
+        let Some(f) = out.as_mut() else { return };
+        let cell = |p: DVec3| ((p.x / 100.0).floor() as i64, (p.y / 100.0).floor() as i64);
+        let here = cell(pos);
+        let in_cell: Vec<_> = cars.iter().filter(|c| !c.is_bus() && cell(c.vehicle.position) == here).collect();
+        let standing = in_cell.iter().filter(|c| c.stopped > 30.0).count();
+        let _ = writeln!(f, "{:.1},{kind},{:.0},{:.0},{:.0},{:.0},{},{}", time, pos.x, pos.y, (pos - center).truncate().length(), stopped, in_cell.len(), standing);
     }
 }
 
