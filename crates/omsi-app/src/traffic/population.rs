@@ -529,8 +529,25 @@ impl Traffic {
                 }
             })
             .collect();
-        let street_target =
-            (self.sim.target as f32 * density * road_scale(&near_density)).round() as usize;
+        // ... but never more than the streets there carry and keep moving (per metre of
+        // lane: the count of lanes, which junctions multiply, asked for up to 4 times as
+        // many in a town centre)
+        let wanted = (self.sim.target as f32 * density * road_scale(&near_density)).round() as usize;
+        // (the cap is on the cars within the radius: those further off that stay while in
+        // view are counted with it, and counted against it they left the streets around the
+        // player at half of it; a LAN host counts the cars round itself only, see below)
+        let street_target = if omsi_cfg::flags::OMSI_NO_ROAD_CAPACITY.is_set() {
+            wanted
+        } else {
+            let radius = self.sim.spawn_radius;
+            let beyond = self.sim.lan_centers.is_empty().then(|| {
+                self.sim.cars.iter()
+                    .filter(|c| !c.is_bus() && self.sim.net.lanes.get(c.state.lane).is_some_and(|l| l.kind == LaneKind::Street))
+                    .filter(|c| (c.vehicle.position - center).truncate().length() >= radius)
+                    .count()
+            });
+            omsi_sim::ai_traffic::density::capped_target(wanted, self.sim.lane_metres_near(center, radius), beyond)
+        };
         // the cars that come into range again, where they have got to
         let dormant_before = self.sim.dormant.len();
         self.wake_dormant(world, center, street_target);
@@ -746,6 +763,7 @@ impl Traffic {
             budgets.set(class, Some(want_now));
             let host = !self.sim.mirror;
             let initial = self.sim.initial;
+            let jam_check = !omsi_cfg::flags::OMSI_NO_ROAD_CAPACITY.is_set();
             let mut admission = std::mem::take(&mut self.sim.admission);
             let mut types: HashMap<u64, Arc<VehicleType>> = HashMap::new();
             let admitted = admission.pass_for(Some(class), now, host, &mut budgets, |r| {
@@ -759,6 +777,10 @@ impl Traffic {
                 }
                 // nor where something stands, or drives up so close it would have to brake hard
                 if !self.sim.spawn_gap(r.pos) {
+                    return Verdict::Retry(Retry::NoGap);
+                }
+                // nor at the end of a queue that has stood a while
+                if kind == LaneKind::Street && !initial && jam_check && self.sim.jammed_at(r.pos) {
                     return Verdict::Retry(Retry::NoGap);
                 }
                 // only on loaded ground (a lane's tile may have gone again)
@@ -834,6 +856,10 @@ impl Traffic {
                 return Verdict::Deny(Denial::NoPath);
             };
             if !self.sim.spawn_gap(p) || !self.spawn_clear(&d.ty, p, r.heading) {
+                return Verdict::Retry(Retry::NoGap);
+            }
+            // (nor at the end of a queue: it sleeps on until the queue has cleared)
+            if !omsi_cfg::flags::OMSI_NO_ROAD_CAPACITY.is_set() && self.sim.jammed_at(p) {
                 return Verdict::Retry(Retry::NoGap);
             }
             Verdict::Admit
@@ -1100,6 +1126,12 @@ impl Traffic {
                 continue;
             }
             self.sim.count_near = Some((c, self.sim.spawn_radius));
+            // (as many as the road round that player carries, not the host's)
+            let target = if omsi_cfg::flags::OMSI_NO_ROAD_CAPACITY.is_set() {
+                target
+            } else {
+                omsi_sim::ai_traffic::density::capped_target(target, self.sim.lane_metres_near(c, self.sim.spawn_radius), None)
+            };
             self.populate_kind(world, c, LaneKind::Street, target);
             self.sim.count_near = None;
             done.push(c);

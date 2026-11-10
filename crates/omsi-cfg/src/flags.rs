@@ -434,6 +434,7 @@ flags! {
     OMSI_NO_PUDDLE_VEHICLE: Bool, Switch, Use, "off", "No vehicles in puddle reflections.";
     OMSI_NO_RAIN: Bool, Switch, Frame, "off", "No rainfall.";
     OMSI_NO_RENDER_POOL: Bool, Switch, Use, "off", "No encoding thread pool for rendering.";
+    OMSI_NO_ROAD_CAPACITY: Bool, Switch, Use, "off", "Random cars as before: as many as the lanes near the player ask for, also where a queue stands (no cap per lane-km).";
     OMSI_NO_RT: Bool, Switch, Use, "off", "No ray queries (Enhanced+ draws as Enhanced).";
     OMSI_NO_RT_FRAME: Bool, Switch, Frame, "off", "Ray queries kept but nothing traced.";
     OMSI_NO_RT_GRADE: Bool, Switch, Frame, "off", "Enhanced+ without its colour grade.";
