@@ -518,9 +518,25 @@ pub(crate) struct Seen {
     other: Vec<u64>,
     budget: Option<u64>,
     measured: bool,
+    /// The driver's budget as last written to the log.
+    logged: Option<u64>,
+    /// When it was first asked (the test hook's clock).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    first: Option<std::time::Instant>,
 }
 
 impl Seen {
+    /// `told` worth a line in the log: a twentieth or more away from the last one logged.
+    fn budget_news(&mut self, told: Option<u64>) -> Option<(Option<u64>, u64)> {
+        let b = told?;
+        let last = self.logged;
+        if last.is_some_and(|l| b.abs_diff(l) * 20 < l) {
+            return None;
+        }
+        self.logged = Some(b);
+        Some((last, b))
+    }
+
     /// The driver's count taken in: `used`, where it tells one, less `counted`, the textures
     /// and meshes of this moment - the room the allocator holds free in its blocks stays in
     /// the rest (see [`Renderer::gpu_memory`]); where it tells nothing, the targets `worked_out`.
@@ -549,6 +565,16 @@ impl Seen {
     }
 }
 
+/// `OMSI_FAKE_GPU_BUDGET=from,seconds,MB`: the driver's budget told as `MB` for `seconds`
+/// from `from` seconds after it was first asked (`since`).
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+fn fake_budget(spec: Option<&str>, since: std::time::Duration) -> Option<u64> {
+    let v: Vec<f64> = spec?.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    let [from, secs, mb] = v[..] else { return None };
+    let t = since.as_secs_f64();
+    (t >= from && t < from + secs).then_some((mb * 1_000_000.0) as u64)
+}
+
 impl Renderer {
     /// What the game holds on the graphics card now: the textures and meshes as counted, and
     /// the rest as the driver tells it (DirectX 12, Vulkan with VK_EXT_memory_budget, Metal),
@@ -572,11 +598,29 @@ impl Renderer {
             .at
             .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
         {
-            seen.at = Some(std::time::Instant::now());
+            let now = std::time::Instant::now();
+            seen.at = Some(now);
+            seen.first.get_or_insert(now);
             let info = self.adapter.as_ref().and_then(|a| a.memory_info());
-            seen.budget = info.and_then(|m| m.budget_bytes).filter(|b| *b > 0);
+            #[allow(unused_mut)]
+            let mut told = info.and_then(|m| m.budget_bytes).filter(|b| *b > 0);
+            #[cfg(feature = "test-hooks")]
+            if let Some(b) = seen.first.and_then(|f| fake_budget(omsi_cfg::flags::OMSI_FAKE_GPU_BUDGET.var(), now.duration_since(f))) {
+                told = Some(b);
+            }
+            seen.budget = told;
             let used = info.and_then(|m| m.usage_bytes).filter(|u| *u > 0);
             seen.take(used, textures + meshes, || self.target_bytes());
+            if let Some((was, b)) = seen.budget_news(told) {
+                let m = seen.memory(textures, meshes);
+                let mb = |b: u64| b / 1_000_000;
+                log::info!(
+                    "graphics memory: the driver's budget {} MB{}; the game holds {} MB on the card (textures {}, meshes {}, the rest {})",
+                    mb(b),
+                    was.map(|w| format!(", was {} MB", mb(w))).unwrap_or_default(),
+                    mb(m.total()), mb(m.textures), mb(m.meshes), mb(m.other),
+                );
+            }
         }
         seen.memory(textures, meshes)
     }
@@ -666,7 +710,7 @@ impl Renderer {
 mod tests {
     use super::{
         Ceiling, GpuMemory, Picture, Seen, allowance_with_ram, ceiling_for, chip_name,
-        dxgi_names_card, one_card, picture, shared_cap_mb, shared_chip_by_name,
+        dxgi_names_card, fake_budget, one_card, picture, shared_cap_mb, shared_chip_by_name,
     };
     use wgpu::{Backend, DeviceType};
 
@@ -1138,5 +1182,27 @@ mod tests {
             None
         );
         assert_eq!(one_card(&[]), None);
+    }
+
+    #[test]
+    fn a_budget_change_is_logged_from_a_twentieth_on() {
+        let mut seen = Seen::default();
+        assert_eq!(seen.budget_news(None), None);
+        assert_eq!(seen.budget_news(Some(15_000)), Some((None, 15_000)));
+        assert_eq!(seen.budget_news(Some(14_500)), None);
+        assert_eq!(seen.budget_news(Some(14_000)), Some((Some(15_000), 14_000)));
+        assert_eq!(seen.budget_news(Some(14_000)), None);
+    }
+
+    #[test]
+    fn a_fake_budget_holds_for_its_seconds() {
+        let s = std::time::Duration::from_secs;
+        let spec = Some("20, 30, 5000");
+        assert_eq!(fake_budget(spec, s(19)), None);
+        assert_eq!(fake_budget(spec, s(20)), Some(5_000_000_000));
+        assert_eq!(fake_budget(spec, s(49)), Some(5_000_000_000));
+        assert_eq!(fake_budget(spec, s(50)), None);
+        assert_eq!(fake_budget(Some("20,30"), s(25)), None);
+        assert_eq!(fake_budget(None, s(25)), None);
     }
 }

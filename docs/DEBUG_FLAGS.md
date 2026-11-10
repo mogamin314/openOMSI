@@ -479,6 +479,7 @@ that `key V` opened).
 | `OMSI_APPLE_EXIT_AFTER` | number | iPhone/iPad: the session ends by itself after this many seconds (checks the way back to the Swift launcher without a person). |
 | `OMSI_MX_SOFTWARE` | flag | Let mX Graphics draw on a software renderer (WARP, llvmpipe) on a computer; without it a computer where only one opens starts again on wgpu. |
 | `OMSI_GPU_LIMITS` | `default` or `downlevel` | Request only the WebGPU default (or downlevel) limits. Set by the `small_chip` test. |
+| `OMSI_FAKE_GPU_BUDGET` | from,seconds,MB | Tell the driver's video memory budget as MB for that many seconds, from that many seconds after it was first asked. Only in builds with the renderer's `test-hooks` feature (on by default). |
 | `OMSI_FAKE_GPU_ERROR` | `open`, `open-panic`, `pipeline`, `lost-build`, `build`, `lost`, `frame` or `mesh` | Simulate this GPU error. Only in builds with the renderer's `test-hooks` feature (on by default). |
 | `OMSI_GUARD_FORCE` | flag | The start guard also watches a development build (one run from a cargo target folder). |
 | `OMSI_GUARD_TEST_BREAK` | flag | With it, a file guard-test-break beside the program (panic, exit, hang or nothing) breaks this start before its first frames on purpose (scripts/guard-e2e.sh). |
