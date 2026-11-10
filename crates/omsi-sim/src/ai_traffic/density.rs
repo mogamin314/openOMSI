@@ -271,6 +271,32 @@ impl TrafficSim {
     }
 }
 
+/// How many new random cars a kilometre of street lane takes at most around the player (one
+/// per 40 m of lane; cars coming back from out of range may take it to about a fifth more,
+/// see `capped_target`). Measured with the traffic option at 300: on Ahlheim 5 the cars on
+/// the move within 400 m of the player stayed at about 60 however many were put there, and
+/// at 35 to 40 per lane-km a third of them stood for over half a minute; Great Grundorf 2's
+/// at 27 per lane-km still flowed (15 % standing).
+pub const CARS_PER_LANE_KM: f64 = 25.0;
+
+/// The most random cars the street lanes around the player carry (`lane_metres`: the
+/// length of the street lanes that random cars use there, see `TrafficSim::lane_metres_near`).
+pub fn road_capacity(lane_metres: f64) -> usize {
+    (lane_metres / 1000.0 * CARS_PER_LANE_KM).round() as usize
+}
+
+/// The cars asked for around a player: `wanted` (the traffic option times the hour's
+/// density and the road there), but no more than the road there carries
+/// (`road_capacity` of `lane_metres`). `beyond`: the random cars further off than the
+/// radius, which count with the ones asked for (Some, one player: the population counts
+/// every car), or None where only the cars within the radius are counted (a LAN host's).
+/// The cars that wake back near the player may go a quarter over it (`wake_dormant`'s
+/// budget): on Ahlheim 5 at traffic 300 the cars within 400 m stood at 29-31 per lane-km,
+/// no new car among those over 25.
+pub fn capped_target(wanted: usize, lane_metres: f64, beyond: Option<usize>) -> usize {
+    wanted.min(road_capacity(lane_metres) + beyond.unwrap_or(0))
+}
+
 /// The least `spawn_density` of a lane open to some random traffic.
 pub const SPAWN_DENSITY_FLOOR: f32 = 0.05;
 
