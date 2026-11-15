@@ -290,6 +290,16 @@ pub fn ibis_target(
         (Some(r), Some((k, name))) => ibis_stop_index(hof, r as usize, name, k).unwrap_or(0),
         _ => 0,
     };
+    // the other rows of that destination, which a bus's own display script may switch the
+    // IBIS to (the O530 Facelift's matrix: Ahlheim's code 293 to its "E" sign, 20293)
+    let ident = hof.termini.get(terminus_index as usize).map(|t| t.texture_id.trim()).filter(|id| !id.is_empty());
+    let terminus_alike = hof
+        .termini
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| *i as i32 != terminus_index && ident.is_some_and(|id| t.texture_id.trim() == id))
+        .map(|(i, _)| i as i32)
+        .collect();
     Some(crate::ibis::Target {
         line: line_number,
         suffix,
@@ -297,6 +307,7 @@ pub fn ibis_target(
         terminus_code: codes.terminus,
         route_index,
         terminus_index,
+        terminus_alike,
         stop: ibis_stop,
     })
 }

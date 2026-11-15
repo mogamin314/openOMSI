@@ -955,7 +955,8 @@ fn an_ai_bus_without_a_destination_still_gets_its_line_and_the_ai_trigger() {
 fn a_line_without_a_number_takes_the_route_that_runs_its_stops() {
     let t = |code: i32, id: &str| omsi_vehicle::hof::Terminus { code, texture_id: id.into(), strings: vec![id.into()], ..Default::default() };
     let mut hof = omsi_vehicle::Hof {
-        termini: vec![t(1, "Betriebsfahrt"), t(293, "Impfzentrum"), t(294, "Lindenhoehe Bf")],
+        // (20293: the same destination's "E" sign, which the bus's matrix may switch to)
+        termini: vec![t(1, "Betriebsfahrt"), t(293, "Impfzentrum"), t(294, "Lindenhoehe Bf"), t(20293, "Impfzentrum")],
         bus_stops: vec![omsi_vehicle::hof::BusStop { ident: "Lindenhoehe Bf".into(), strings: vec!["Lindenhöhe Bf".into()], ..Default::default() }],
         ..Default::default()
     };
@@ -974,6 +975,7 @@ fn a_line_without_a_number_takes_the_route_that_runs_its_stops() {
     // (line 901 and route 01: the route's digits are no letter suffix, nor is the "E")
     let target = ibis_target(&hof, "E", "Impfzentrum", &there, None).expect("a target");
     assert_eq!((target.line, target.suffix, target.route, target.route_index, target.terminus_code), (901, 0, Some(1), Some(1), None));
+    assert_eq!((target.terminus_index, target.terminus_alike.clone()), (1, vec![3]));
     // the way back, and the variant through Schule
     let back = ibis_target(&hof, "E", "Lindenhoehe Bf", &["Werkhof", "Lindenhöhe Bf Stg. 1A"], None).expect("a target");
     assert_eq!((back.line, back.suffix, back.route, back.route_index), (901, 0, Some(2), Some(2)));
