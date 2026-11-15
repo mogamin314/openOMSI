@@ -153,14 +153,12 @@ pub fn detect(bytes: &[u8]) -> CodePage {
 }
 
 /// Whether `bytes` are text of the double-byte code page `page`: they read in it without a
-/// broken character, without a user-defined one (no content writes those; they are the
-/// Private Use Area in Unicode), and in Shift-JIS with at least one character that a lead
-/// byte 0x81-0x9F starts - kana, the common kanji, the full-width signs: Japanese text is
-/// never without them. A German file is all letters and accented letters, and on a Japanese
-/// Windows a short one read as Shift-JIS: "Eichenhöhe" (ö before h, F6 68) became a
-/// user-defined character, ä before a letter a rare kanji, ß and Ä half-width katakana. Its
-/// stops then matched the depot file's no more (Ahlheim's vaccination shuttle had no
-/// route, and its Faremaster announced no stop).
+/// broken character and without a user-defined one (no content writes those; they are the
+/// Private Use Area in Unicode), and in Shift-JIS look like Japanese ([`looks_japanese`]).
+/// On a Japanese Windows every German file that read without a broken character was taken
+/// as Shift-JIS: 485 of Ahlheim 4's map files, and its trip file's "Eichenhöhe" (ö before
+/// h, F6 68) became a user-defined character, so its stops matched the depot file's no more
+/// (the vaccination shuttle had no route, and its Faremaster announced no stop).
 fn reads_as(page: CodePage, bytes: &[u8]) -> bool {
     let Some(text) = page.encoding().decode_without_bom_handling_and_without_replacement(bytes) else {
         return false;
@@ -168,19 +166,37 @@ fn reads_as(page: CodePage, bytes: &[u8]) -> bool {
     if text.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
         return false;
     }
-    if page != CodePage::ShiftJis {
-        return true;
-    }
+    page != CodePage::ShiftJis || looks_japanese(bytes)
+}
+
+/// Whether Shift-JIS `bytes` are Japanese rather than Windows-1252 text that happens to read
+/// in it. Japanese is written mostly with characters of the lead bytes 0x81-0x9F (kana, the
+/// common kanji, full-width signs), and many of them have a second byte of 0x80 or more
+/// (all hiragana, half the kanji). Western text read as Shift-JIS has its accented letters
+/// as leads 0xE0-0xFC ("ä" before a letter: a rare kanji) or single half-width katakana
+/// ("ß", "Ä"), and 0x81-0x9F only from punctuation before an ASCII letter ("driver’s":
+/// 92 73) - GreatGrundorf2.hof has six such and seven accented ones.
+fn looks_japanese(bytes: &[u8]) -> bool {
+    let (mut common, mut rare, mut wide_second) = (0usize, 0usize, 0usize);
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            0x81..=0x9F => return true,
+            0x81..=0x9F => {
+                common += 1;
+                if bytes.get(i + 1).is_some_and(|b| *b >= 0x80) {
+                    wide_second += 1;
+                }
+                i += 2;
+            }
             // one byte: ASCII, 0x80, 0xA0 and the half-width katakana
             ..=0xDF => i += 1,
-            _ => i += 2,
+            _ => {
+                rare += 1;
+                i += 2;
+            }
         }
     }
-    false
+    common > rare && wide_second > 0
 }
 
 fn detect_on(bytes: &[u8], system: Option<CodePage>) -> CodePage {
@@ -615,12 +631,13 @@ mod tests {
         assert_eq!(detect_on(&ttp, sjis), CodePage::Windows1252);
         assert!(detect_on(&ttp, sjis).encoding().decode_without_bom_handling(&ttp).0.contains("Eichenhöhe Bf Stg. 1A"));
         // ä before a letter reads as a rare kanji, ß and Ä as half-width katakana
-        for s in ["Bäckerei", "Straße", "Ärztehaus", "Café Müller"] {
+        // and punctuation before a letter as a common kanji (GreatGrundorf2.hof, MAN_D91_ENG.dsc)
+        for s in ["Bäckerei", "Straße", "Ärztehaus", "Café Müller", "the driver’s seat", "Einsätze, Einträge – „Größe“, Enthält’s"] {
             assert_eq!(detect_on(&cp1252(s), sjis), CodePage::Windows1252, "{s}");
         }
         assert_eq!(detect_on(&cp1251("ЛиАЗ"), sjis), CodePage::Windows1251);
         // Japanese stays Japanese: kana, common kanji, kanji alone
-        for s in ["Vehicles\\路線バス\\x.bus", "東京駅", "ばす停", "ｶﾀｶﾅと駅"] {
+        for s in ["Vehicles\\路線バス\\x.bus", "東京駅", "ばす停", "ｶﾀｶﾅと駅", "[friendlyname]\r\nいすゞ エルガミオ\r\n", "営業所\r\n系統\r\n", "熊谷駅 籠原", "新宿駅西口"] {
             let b = encoding_rs::SHIFT_JIS.encode(s).0.into_owned();
             assert_eq!(detect_on(&b, sjis), CodePage::ShiftJis, "{s}");
         }
