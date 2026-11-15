@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Increment when the cached catalog format or the logic that derives it changes.
-const INDEX_VERSION: u32 = 4;
+/// 5: text files are no longer read as Shift-JIS on a Japanese Windows unless they look
+/// Japanese (`omsi_cfg::codepage`); names read before kept their misread letters.
+const INDEX_VERSION: u32 = 5;
 
 /// Modification time of `p`; a path inside an archive used in place has the archive's.
 pub fn mtime_ns(p: &Path) -> u64 {
