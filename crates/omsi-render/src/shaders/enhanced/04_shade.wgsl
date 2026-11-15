@@ -916,6 +916,15 @@ fn shade_enhanced(in: FsIn, puddle_weight: ptr<function, vec2<f32>>, night_glow:
     // glass's own, and the street behind them - a wet road through the windscreen - keeps
     // its traced one, see below)
     let traced = camera.clouds.w > 1.5 && reflects && trace_k > 0.0 && !capture && !(glass && own_pane > 0.5);
+    // What the surface hides of the reflections' surfaces under it is its coverage, as for
+    // its colour: a blended slot's seats or paint that reflect nothing still cover the car
+    // behind them, whose reflection was otherwise laid over them. The player's own pane keeps
+    // zero coverage so the street behind the windscreen keeps its traced reflection.
+    let rt_cover = select(1.0, clamp(alpha, 0.0, 1.0), mode > 1.5);
+    if (!(glass && own_pane > 0.5)) {
+        rt_gbuf = vec4<f32>(0.0, 0.0, 0.0, rt_cover);
+        rt_aux = vec4<f32>(dist * rt_cover, refl_rough * rt_cover, 0.0, rt_cover);
+    }
     if (traced) {
         var w = dot(refl_f, vec3<f32>(0.2126, 0.7152, 0.0722)) * aer.a * trace_k;
         if (glass) {
@@ -934,18 +943,11 @@ fn shade_enhanced(in: FsIn, puddle_weight: ptr<function, vec2<f32>>, night_glow:
         let rough_t = refl_rough;
         if (w > 0.002) {
             reflection = reflection * (1.0 - trace_k);
-            rt_gbuf = vec4<f32>(n * w, w);
-            rt_aux = vec4<f32>(dist * w, rough_t * w, 0.0, w);
-            if (glass) {
-                // A pane takes the pixel's surface over (coverage 1, its weight in the
-                // normal's length, rt_reflect.wgsl): blended over the seats behind it by its
-                // own few per cent, the saloon's surfaces had weighed nine tenths - the rays
-                // left from a point between the pane and the seats along a normal halfway
-                // between theirs, and the window wore white blotches of the sky with the
-                // seats' outlines.
-                rt_gbuf = vec4<f32>(n * w, 1.0);
-                rt_aux = vec4<f32>(dist, rough_t, 0.0, 1.0);
-            }
+            // A pane takes the pixel's surface over (coverage 1, its weight in the
+            // normal's length, rt_reflect.wgsl); other blended surfaces use their coverage.
+            let rt_c = select(rt_cover, 1.0, glass);
+            rt_gbuf = vec4<f32>(n * w, rt_c);
+            rt_aux = vec4<f32>(dist * rt_c, rough_t * rt_c, 0.0, rt_c);
         }
     }
     // --- the lamps, the cabin light and what glows by itself
