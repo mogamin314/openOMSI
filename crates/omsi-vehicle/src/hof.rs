@@ -1042,7 +1042,7 @@ pub fn trip_terminus(
             codes.push(hof.termini[i].code);
         }
     }
-    let route = pick_route(hof, &routes_to(hof, line, &codes), stops);
+    let route = pick_route(hof, &trip_routes(hof, line, &codes, stops), stops);
     let ti = route
         .map(|r| omsi_cfg::parse_i32(&hof.info_trips[r].route))
         .and_then(|code| rows.iter().copied().find(|&i| hof.termini[i].code == code))
@@ -1098,6 +1098,44 @@ pub fn routes_to(hof: &Hof, line: &str, codes: &[i32]) -> Vec<usize> {
         })
         .map(|(i, _)| i)
         .collect()
+}
+
+/// The routes a driver may type for a trip of `line` to a terminus with one of `codes`
+/// through `stops` (the timetable's station names): the line's ([`routes_to`]); for a
+/// line without a digit, which no route code can name, those to the terminus that
+/// [follow the trip](route_follows_trip). Ahlheim's vaccination shuttle runs as line "E"
+/// in the timetable and as 901 in the depot file (90101 to "E Impfzentr.Essigf"); found
+/// by line alone it had no route, and the IBIS got no line and only the destination.
+/// A trip without stops (a flight) or one no route starts with (a works trip from the
+/// depot) still has none.
+pub fn trip_routes(hof: &Hof, line: &str, codes: &[i32], stops: &[&str]) -> Vec<usize> {
+    let named = routes_to(hof, line, codes);
+    let line = line.trim();
+    if !named.is_empty() || line.is_empty() || line.chars().any(|c| c.is_ascii_digit()) {
+        return named;
+    }
+    hof.info_trips
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| {
+            codes.contains(&omsi_cfg::parse_i32(&t.route)) && route_follows_trip(hof, *i, stops)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Whether route `r` of the depot file runs the trip through `stops`: its list begins at
+/// the trip's first stop and calls at another of the trip's stops.
+pub fn route_follows_trip(hof: &Hof, r: usize, stops: &[&str]) -> bool {
+    let trip: Vec<(String, Vec<String>)> = stops
+        .iter()
+        .map(|s| (s.trim().to_lowercase(), stop_words(s)))
+        .filter(|(s, _)| !s.is_empty())
+        .collect();
+    let list = hof.info_busstop_lists.get(r).map(|l| l.as_slice()).unwrap_or(&[]);
+    let names: Vec<Vec<(String, Vec<String>)>> = list.iter().map(|id| ident_names(hof, id)).collect();
+    let starts = matches!((names.first(), trip.first()), (Some(n), Some(t)) if same_stop(n, t));
+    starts && trip.iter().skip(1).any(|t| names.iter().skip(1).any(|n| same_stop(n, t)))
 }
 
 /// Which of `routes` a trip through `stops` (the timetable's station names) runs: one

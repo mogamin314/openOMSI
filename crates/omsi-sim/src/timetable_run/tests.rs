@@ -114,6 +114,7 @@ fn complex_line_keeps_letter_suffix() {
     assert_eq!(line_suffix_from_text("5E"), 10);
     assert_eq!(line_suffix_from_text("5N"), 4);
     assert_eq!(line_suffix_from_text("5S"), 23);
+    assert_eq!(line_suffix_from_text("E"), 0);
     assert_eq!(line_code_from_text("5E", Some(505)), Some(510));
     assert_eq!(line_code_from_text("5", Some(505)), Some(500));
 }
@@ -944,6 +945,63 @@ fn an_ai_bus_without_a_destination_still_gets_its_line_and_the_ai_trigger() {
     assert_eq!(v.str_var("shown"), "7");
     assert_eq!(v.var("elec_busbar_main_sw"), Some(1.0));
     assert_eq!(v.var("AI_target_index"), Some(0.0));
+}
+
+/// A line the timetable names without a number (Ahlheim's vaccination shuttle runs as "E"
+/// and is 901 in the depot file): the route is the one that runs the trip's stops, so the
+/// IBIS gets its line and route (90101) - typed or written - and not line 0 with only the
+/// destination. A trip that no route of that destination runs keeps none.
+#[test]
+fn a_line_without_a_number_takes_the_route_that_runs_its_stops() {
+    let t = |code: i32, id: &str| omsi_vehicle::hof::Terminus { code, texture_id: id.into(), strings: vec![id.into()], ..Default::default() };
+    let mut hof = omsi_vehicle::Hof {
+        termini: vec![t(1, "Betriebsfahrt"), t(293, "Impfzentrum"), t(294, "Lindenhoehe Bf")],
+        bus_stops: vec![omsi_vehicle::hof::BusStop { ident: "Lindenhoehe Bf".into(), strings: vec!["Lindenhöhe Bf".into()], ..Default::default() }],
+        ..Default::default()
+    };
+    let routes: [(&str, &str, &str, &[&str]); 4] = [
+        // another line to the same destination, from elsewhere
+        ("13105", "131", "293", &["Marktplatz", "Lindenhoehe Bf", "Werkhof"]),
+        ("90101", "901", "293", &["Lindenhoehe Bf", "Werkhof"]),
+        ("90102", "901", "294", &["Werkhof", "Lindenhoehe Bf"]),
+        ("90103", "901", "293", &["Lindenhoehe Bf", "Schule", "Werkhof"]),
+    ];
+    for (code, line, terminus, stops) in routes {
+        hof.info_trips.push(omsi_vehicle::hof::InfoTrip { code: code.into(), route: terminus.into(), line: line.into(), ..Default::default() });
+        hof.info_busstop_lists.push(stops.iter().map(|s| s.to_string()).collect());
+    }
+    let there = ["Lindenhöhe Bf Stg. 1A", "Werkhof"];
+    // (line 901 and route 01: the route's digits are no letter suffix, nor is the "E")
+    let target = ibis_target(&hof, "E", "Impfzentrum", &there, None).expect("a target");
+    assert_eq!((target.line, target.suffix, target.route, target.route_index, target.terminus_code), (901, 0, Some(1), Some(1), None));
+    // the way back, and the variant through Schule
+    let back = ibis_target(&hof, "E", "Lindenhoehe Bf", &["Werkhof", "Lindenhöhe Bf Stg. 1A"], None).expect("a target");
+    assert_eq!((back.line, back.suffix, back.route, back.route_index), (901, 0, Some(2), Some(2)));
+    let via = ibis_target(&hof, "E", "Impfzentrum", &["Lindenhöhe Bf", "Schule", "Werkhof"], None).expect("a target");
+    assert_eq!(via.route, Some(3));
+    // the works trip from the depot and a trip without stops: no route starts there; the
+    // destination alone, and no line "010" (suffix 10 of "5E"), which resets the IBIS
+    let works = ibis_target(&hof, "E", "Lindenhoehe Bf", &["Depot", "Lindenhöhe Bf Stg. 1A"], None).expect("a target");
+    assert_eq!((works.line, works.suffix, works.route, works.terminus_code), (0, 0, None, Some(294)));
+    let flight = ibis_target(&hof, "TXL", "Impfzentrum", &[], None).expect("a target");
+    assert_eq!((flight.route, flight.terminus_code), (None, Some(293)));
+    // a numbered line still takes only its own routes
+    assert_eq!(ibis_target(&hof, "131", "Impfzentrum", &there, None).expect("a target").route, Some(5));
+    // set without typing: the line and the route, not line 0
+    let mut v = script_test_vehicle(
+        "{frame}\n{end}\n",
+        "IBIS_LinieKurs\nIBIS_Linie_Suffix\nIBIS_TerminusIndex\nIBIS_TerminusCode\nIBIS_RouteIndex\n",
+        "IBIS_terminus_name\n",
+    );
+    set_player_destination_directly(&mut v, Some(&hof), "E", "Impfzentrum", &there);
+    assert_eq!(v.var("IBIS_LinieKurs"), Some(901.0));
+    assert_eq!(v.var("IBIS_Linie_Suffix"), Some(0.0));
+    assert_eq!(v.var("IBIS_RouteIndex"), Some(1.0));
+    assert_eq!(v.var("IBIS_TerminusCode"), Some(293.0));
+    // a line the depot file itself names without digits keeps its route code (Grundorf)
+    hof.info_trips[1].line = "E".into();
+    assert_eq!(super::route_line_code(&hof, "E", 1), Some(90101));
+    assert_eq!(super::route_line_code(&hof, "E", 2), Some(90100));
 }
 
 mod authored_station;

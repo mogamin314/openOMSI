@@ -2,7 +2,8 @@
 
 use super::*;
 pub(crate) use omsi_vehicle::hof::{
-    ident_names, pick_route, routes_to, same_stop, stop_words, termini_named, trip_terminus,
+    ident_names, pick_route, route_follows_trip, same_stop, stop_words, termini_named, trip_routes,
+    trip_terminus,
 };
 
 /// Put an AI bus's IBIS onto the line/terminus of its trip: the depot file gives the
@@ -361,6 +362,11 @@ pub(crate) fn line_prefix(line: &str) -> Option<(char, &str)> {
 }
 
 pub(crate) fn line_suffix_from_text(line: &str) -> u32 {
+    // a line without a number has no letter after one: Ahlheim's shuttle "E" got 10 ("5E"),
+    // and with no line number found the IBIS was typed "010", which resets it
+    if !line.chars().any(|c| c.is_ascii_digit()) {
+        return 0;
+    }
     // the stock MAN matrices' and X10 Berlin's IBIS's "letter then number" codes
     if let Some((letter, _)) = line_prefix(line) {
         return match letter {
@@ -451,6 +457,24 @@ pub(crate) fn line_code_from_text(line: &str, route_code: Option<u32>) -> Option
     }
 }
 
+/// The IBIS line code of a trip of `line` that runs route `route` of the depot file. A
+/// line without a digit that the route's line is not ("E" on Ahlheim's route 90101 of line
+/// 901, found by the trip's stops, [`trip_routes`]) has only the route's line number: the
+/// route's last two digits select its stop list and are no suffix (90101 came out as
+/// suffix 1, the way back as 2). A line the depot file names so ("TML") keeps the code.
+pub(crate) fn route_line_code(hof: &omsi_vehicle::Hof, line: &str, route: usize) -> Option<u32> {
+    let trip = hof.info_trips.get(route)?;
+    let code = trip.code.trim().parse::<u32>().ok();
+    let text = line.trim();
+    if !text.is_empty()
+        && !text.chars().any(|c| c.is_ascii_digit())
+        && !trip.line.trim().eq_ignore_ascii_case(text)
+    {
+        return code.map(|c| c / 100 * 100);
+    }
+    line_code_from_text(line, code)
+}
+
 /// The line's number: its leading digits, or the digits after a prefix letter ("X10" → 10).
 pub(crate) fn line_number_digits(line: &str) -> String {
     match line_prefix(line) {
@@ -499,10 +523,10 @@ pub fn ibis_codes(
     }
     let (ti, route) = trip_terminus(hof, line, terminus, stops)?;
     let code = hof.termini[ti].code;
-    let route = route.and_then(|i| hof.info_trips[i].code.trim().parse::<u32>().ok());
+    let route = route.and_then(|i| Some((i, hof.info_trips[i].code.trim().parse::<u32>().ok()?)));
     let codes = match route {
-        Some(r) => IbisCodes {
-            line: line_code_from_text(line, Some(r)),
+        Some((i, r)) => IbisCodes {
+            line: route_line_code(hof, line, i),
             route: Some(r % 100),
             terminus: None,
         },
@@ -532,26 +556,7 @@ pub fn serves_unnumbered(hof: &omsi_vehicle::Hof, terminus: &str, stops: &[&str]
         })
         .map(|(i, _)| i)
         .collect();
-    let trip: Vec<(String, Vec<String>)> = stops
-        .iter()
-        .map(|s| (s.trim().to_lowercase(), stop_words(s)))
-        .filter(|(s, _)| !s.is_empty())
-        .collect();
-    routes.iter().any(|&r| {
-        let list = hof
-            .info_busstop_lists
-            .get(r)
-            .map(|l| l.as_slice())
-            .unwrap_or(&[]);
-        let names: Vec<Vec<(String, Vec<String>)>> =
-            list.iter().map(|id| ident_names(hof, id)).collect();
-        let starts = matches!((names.first(), trip.first()), (Some(n), Some(t)) if same_stop(n, t));
-        starts
-            && trip
-                .iter()
-                .skip(1)
-                .any(|t| names.iter().skip(1).any(|n| same_stop(n, t)))
-    })
+    routes.iter().any(|&r| route_follows_trip(hof, r, stops))
 }
 
 pub(crate) fn set_destination(
@@ -690,18 +695,21 @@ fn set_destination_at_display(
     // An immediate selection supersedes an older request that has not been flushed yet.
     v.pending_destination = None;
     let code = term.code;
-    let route_index = pick_route(hof, &routes_to(hof, line, &[code]), stops);
+    let route_index = pick_route(hof, &trip_routes(hof, line, &[code], stops), stops);
     let line_num = line_number_digits(line).parse::<f32>().unwrap_or(0.0);
     // The route's last two digits select its stop list; they must not replace
     // a display suffix. Otherwise an ordinary route code such as 505 becomes
     // suffix 5 and the stock matrix renders S5 instead of 5E.
-    let route_code = route_index
-        .and_then(|i| hof.info_trips.get(i))
-        .and_then(|t| t.code.trim().parse::<u32>().ok());
-    let line_code =
-        line_code_from_text(line, route_code).unwrap_or_else(|| line_num.max(0.0) as u32 * 100);
+    let line_code = match route_index {
+        Some(r) => route_line_code(hof, line, r),
+        None => line_code_from_text(line, None),
+    }
+    .unwrap_or_else(|| line_num.max(0.0) as u32 * 100);
     let line_suffix = (line_code % 100) as f32;
-    let line_num = if line_prefix(line).is_some() {
+    // a lettered line's number and a line without digits' ("E", "TML") are the depot
+    // file's route code's: its digits gave none, and the IBIS showed line 0
+    let digitless = !line.trim().is_empty() && line_number_digits(line).is_empty();
+    let line_num = if line_prefix(line).is_some() || digitless {
         (line_code / 100) as f32
     } else {
         line_num
