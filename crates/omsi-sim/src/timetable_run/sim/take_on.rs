@@ -397,6 +397,53 @@ mod tests {
         assert!(!sim.tour_held(id, DEPART - 900.0));
     }
 
+    /// A tour's bus held where it set down, taken off for its layover (`lifted`): the trip is
+    /// not put out while the bus would still have waited, comes back to its first stop
+    /// `LIFT_BACK_BEFORE` before it leaves, and only once.
+    #[test]
+    fn a_bus_taken_off_where_it_set_down_comes_back_before_its_trip_once() {
+        let f = Fixture::new();
+        let (world, mut traffic, mut sim) = (no_world(), road(&f), tour_sim());
+        let (id, ci) = done_bus(&mut sim, &mut traffic, &f, LaneKind::Street, SET_DOWN);
+        let t = DEPART - 900.0;
+        assert!(matches!(sim.take_trip_on(1, ci, placing(SET_DOWN + 500.0), &mut traffic, t), Placed::Early));
+        assert_eq!(sim.layover_wait(id, true, t), Some((1, 900.0)));
+        sim.lifted(id, 1, t);
+        traffic.take_off(ci, crate::ai_traffic::control::Removal::TakenOver);
+        assert!(!sim.tour_held(id, t) && sim.next_of_car(id).is_none());
+        sim.queue_due(&world, &mut traffic, t + 1.0, 1.0);
+        sim.queue_due(&world, &mut traffic, DEPART - LIFT_BACK_BEFORE - 1.0, 1.0);
+        assert!(sim.pending.is_empty(), "not out while the bus would still have waited: {:?}", sim.pending);
+        sim.queue_due(&world, &mut traffic, DEPART - LIFT_BACK_BEFORE + 0.5, 1.0);
+        assert_eq!(sim.pending.iter().copied().collect::<Vec<_>>(), vec![1], "back at its first stop before it leaves");
+        assert_eq!(sim.next_pending(), Some(1));
+        sim.queue_due(&world, &mut traffic, DEPART + 0.5, 1.0);
+        assert!(sim.pending.is_empty(), "put out once: {:?}", sim.pending);
+    }
+
+    /// A tour's bus standing at its next trip's first stop is waiting for that trip; once it
+    /// has left, or on a trip under way, it waits for no departure.
+    #[test]
+    fn a_bus_at_its_first_stop_waits_for_its_trip_and_comes_back_for_it() {
+        let f = Fixture::new();
+        let (world, mut traffic, mut sim) = (no_world(), road(&f), tour_sim());
+        let (id, ci) = done_bus(&mut sim, &mut traffic, &f, LaneKind::Street, SET_DOWN);
+        let t = DEPART - 900.0;
+        assert!(matches!(sim.take_trip_on(1, ci, placing(SET_DOWN + 10.0), &mut traffic, t), Placed::Spawned));
+        sim.taken_on(1);
+        assert_eq!(sim.layover_wait(id, false, t), Some((1, 900.0)));
+        // (no next trip of its tour to wait for at the end of this one)
+        assert_eq!(sim.layover_wait(id, true, t), None);
+        assert_eq!(sim.layover_wait(id, false, DEPART + 10.0), None, "under way");
+        sim.lifted(id, 1, t);
+        traffic.take_off(ci, crate::ai_traffic::control::Removal::TakenOver);
+        assert_eq!(sim.layover_wait(id, false, t), None, "the trip has no bus now");
+        sim.queue_due(&world, &mut traffic, t + 1.0, 1.0);
+        assert!(sim.pending.is_empty(), "{:?}", sim.pending);
+        sim.queue_due(&world, &mut traffic, DEPART - LIFT_BACK_BEFORE + 0.5, 1.0);
+        assert_eq!(sim.pending.iter().copied().collect::<Vec<_>>(), vec![1]);
+    }
+
     /// The hold goes with the bus and with a change of the clock.
     #[test]
     fn the_hold_goes_with_the_bus_and_the_clock() {

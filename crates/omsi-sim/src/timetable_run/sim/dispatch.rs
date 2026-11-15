@@ -68,6 +68,40 @@ impl ScheduleSim {
         self.tour_hold.remove(&id);
     }
 
+    /// The departure bus `id` stands waiting for, and the seconds until it leaves: its own
+    /// trip's, at the first stop (`trip_done` false), or its tour's next one (`trip_done`,
+    /// where it set down). None for a bus not waiting for a departure of the AI's (one on
+    /// its way, at a stop of a trip under way, or whose tour has no next trip to take on).
+    pub fn layover_wait(&self, id: u64, trip_done: bool, day_time: f64) -> Option<(usize, f64)> {
+        let k = *self.car_departure.get(&id)?;
+        let j = if trip_done { self.tour_next[k].filter(|&j| self.may_take_on(j, day_time))? } else { k };
+        if self.is_player_tour(j) {
+            return None;
+        }
+        let left = self.dep_time(j) - day_time;
+        (left > 0.0).then_some((j, left))
+    }
+
+    /// Bus `id`, waiting for departure `j` (`layover_wait`), was taken off the road: the
+    /// queue it held up in the running lane drives on, and the trip is put out at its first
+    /// stop `LIFT_BACK_BEFORE` before it leaves, as a tour's bus missing on its layover is
+    /// (or at its departure time, while the tour's previous trip is still timetabled to run).
+    /// On Ahlheim and Lemmental tours' buses stood out layovers of up to half an hour at
+    /// stops in the running lane of busy streets, and the cars behind them, unable to pass
+    /// for the oncoming traffic, stood just as long.
+    pub fn lifted(&mut self, id: u64, j: usize, day_time: f64) {
+        self.car_departure.remove(&id);
+        self.tour_hold.remove(&id);
+        self.forget_route(id);
+        self.departures[j].spawned = false;
+        self.awaiting.remove(&j);
+        self.pending.retain(|x| *x != j);
+        self.waiting.retain(|x| *x != j);
+        self.retry_at.remove(&j);
+        self.startup.remove(&j);
+        self.later_layover.insert(j, (self.dep_time(j) - LIFT_BACK_BEFORE).max(day_time));
+    }
+
     /// Car `id` stands where it set down until it drives up to its next trip's first stop.
     pub fn tour_held(&self, id: u64, day_time: f64) -> bool {
         self.tour_hold.get(&id).is_some_and(|&t| day_time < t)

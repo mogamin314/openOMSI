@@ -103,7 +103,46 @@ fn ai_identity(
     (number, ident)
 }
 
+/// A timetable bus standing out its layover holds up the road once a car behind it has stood
+/// this long (s, `Traffic::blocking_unseen_buses`) ...
+const LIFT_QUEUE_WAIT: f32 = 30.0;
+/// ... and may go only with every eye farther off than this (m), and nobody seeing it.
+const LIFT_NEAR: f64 = 60.0;
+
+/// Whether a timetable bus that stands (`speed`) at one of its stops or at the end of its
+/// trip, with a car behind it that has stood `queued` seconds, holds up the road (see
+/// `Traffic::blocking_unseen_buses`).
+pub(crate) fn holds_up_the_road(speed: f32, waiting: bool, gone: bool, queued: Option<f32>) -> bool {
+    speed.abs() < 0.1 && waiting && !gone && queued.is_some_and(|s| s >= LIFT_QUEUE_WAIT)
+}
+
 impl Traffic {
+    /// The timetable buses standing at a stop or at the end of their trip with a car queued
+    /// behind them for `LIFT_QUEUE_WAIT` or longer, where nobody sees them and no eye is
+    /// within `LIFT_NEAR`: (id, whether its trip is done). The ones the timetable may take
+    /// off for the rest of a long layover (`Schedule::lift_blocking_layovers`); a bus in a
+    /// bay or on a stand off the road has nobody standing behind it.
+    pub(crate) fn blocking_unseen_buses(&self, world: &World) -> Vec<(u64, bool)> {
+        let mut behind: hashbrown::HashMap<u64, f32> = hashbrown::HashMap::new();
+        for c in &self.sim.cars {
+            if let Some(lead) = c.lead_car {
+                let stood = c.stopped.max(c.progress.1);
+                let e = behind.entry(lead).or_insert(0.0);
+                *e = e.max(stood);
+            }
+        }
+        self.sim
+            .cars
+            .iter()
+            .filter(|c| c.is_bus() && holds_up_the_road(c.state.speed, c.at_stop() || c.trip_done(), c.gone, behind.get(&c.id).copied()))
+            .filter(|c| {
+                let p = c.vehicle.position;
+                self.sim.nearest_eye(p).is_none_or(|d| d > LIFT_NEAR) && self.out_of_sight(world, c, (c.state.length as f64 * 0.5).max(2.0))
+            })
+            .map(|c| (c.id, c.trip_done()))
+            .collect()
+    }
+
     /// Is a vehicle of radius `r` at `p` hidden from the viewer by buildings (or a hill)?
     /// Every line of sight to it must be: to its middle, to both ends whichever way it
     /// points and over its roof. A single line to the middle let a car come and go half
@@ -1154,7 +1193,20 @@ fn stuck_in_jam(
 
 #[cfg(test)]
 mod stuck_bus_tests {
-    use super::stuck_in_jam;
+    use super::{holds_up_the_road, stuck_in_jam};
+
+    /// A bus standing out its wait with a car stood half a minute behind it holds up the
+    /// road; one on the move, one boarding for a moment, one with nobody behind it, or one
+    /// that has given up (going anyway) does not.
+    #[test]
+    fn a_waiting_bus_holds_up_the_road_once_a_car_behind_it_has_stood() {
+        assert!(holds_up_the_road(0.0, true, false, Some(31.0)));
+        assert!(!holds_up_the_road(0.0, true, false, Some(10.0)));
+        assert!(!holds_up_the_road(0.0, true, false, None));
+        assert!(!holds_up_the_road(2.0, true, false, Some(31.0)));
+        assert!(!holds_up_the_road(0.0, false, false, Some(31.0)));
+        assert!(!holds_up_the_road(0.0, true, true, Some(31.0)));
+    }
 
     /// A bus held in `TripDone` for its next trip past 240 s, with the camera far off, stays.
     #[test]
