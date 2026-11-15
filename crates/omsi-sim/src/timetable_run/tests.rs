@@ -1002,6 +1002,8 @@ fn a_line_without_a_number_takes_the_route_that_runs_its_stops() {
     hof.info_trips[1].line = "E".into();
     assert_eq!(super::route_line_code(&hof, "E", 1), Some(90101));
     assert_eq!(super::route_line_code(&hof, "E", 2), Some(90100));
+    set_player_destination_directly(&mut v, Some(&hof), "E", "Impfzentrum", &there);
+    assert_eq!((v.var("IBIS_LinieKurs"), v.var("IBIS_Linie_Suffix")), (Some(901.0), Some(1.0)));
 }
 
 mod authored_station;

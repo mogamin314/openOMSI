@@ -708,7 +708,7 @@ fn set_destination_at_display(
     let line_suffix = (line_code % 100) as f32;
     // a lettered line's number and a line without digits' ("E", "TML") are the depot
     // file's route code's: its digits gave none, and the IBIS showed line 0
-    let digitless = !line.trim().is_empty() && line_number_digits(line).is_empty();
+    let digitless = !line.trim().is_empty() && !line.chars().any(|c| c.is_ascii_digit());
     let line_num = if line_prefix(line).is_some() || digitless {
         (line_code / 100) as f32
     } else {
