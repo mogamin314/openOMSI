@@ -58,6 +58,33 @@ fn a_washed_pane_gets_a_glass_picture_without_rain() {
     assert!(!scene.has_film());
 }
 
+/// Enhanced+: a blended surface hides the reflections' surfaces under it as far as it
+/// covers them, as it hides their colour, whether it reflects itself or not - the alphas of
+/// the two targets are its coverage, and the reflection's weight has a channel of its own
+/// (aux.b), which the tracer and the composite read. (With the weight as the alpha, the
+/// opaque seats of an AI van, one blended slot with its window, hid nothing of the car
+/// standing behind them, and that car's traced reflection was laid over the seats: the van
+/// looked see-through.)
+#[test]
+fn a_blended_surface_covers_the_reflections_under_it_by_its_coverage() {
+    assert_eq!(AUX_FORMAT.components(), 4, "the weight needs a channel beside the coverage");
+    let targets = color_targets_for(HDR_FORMAT, Some(wgpu::BlendState::ALPHA_BLENDING), wgpu::ColorWrites::ALL, true, true, true);
+    for t in &targets[2..4] {
+        let blend = t.as_ref().and_then(|t| t.blend).expect("the reflections' surfaces are blended");
+        for c in [blend.color, blend.alpha] {
+            assert_eq!((c.src_factor, c.dst_factor), (wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha));
+        }
+    }
+    let shade = crate::shaders::ENHANCED.replace("\r\n", "\n");
+    assert!(shade.contains("rt_gbuf = vec4<f32>(0.0, 0.0, 0.0, rt_cover);"), "a surface that reflects nothing still covers");
+    assert!(shade.contains("rt_gbuf = vec4<f32>(n * w, rt_cover);") && shade.contains("rt_aux = vec4<f32>(dist * w, rough_t * w, w, rt_cover);"));
+    let reflect = rt::reflect_source().replace("\r\n", "\n");
+    assert!(reflect.contains("let w = aux.b;") && reflect.contains("let gw = aux.b;"), "the tracer and the composite read the weight from aux.b");
+    for old in ["s.w > g.w", "aux.r / g.w", "l * g.w"] {
+        assert!(!reflect.contains(old), "the gbuf's alpha is coverage, not the weight: {old}");
+    }
+}
+
 /// The night meter takes the street the picture shows: from 30 m over a lot lit by a
 /// grid of street lamps, looking down at it, the eye adapts to the lit lot - not, as
 /// when it sampled a "ground" 1.6 m under the camera (in the air, out of every lamp's
@@ -2148,6 +2175,7 @@ mod prepass_reach;
 mod rebuild;
 mod snow_track_field;
 mod transparency;
+mod van_interior;
 mod vanilla_lighting;
 
 mod xr_culling;
