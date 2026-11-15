@@ -380,6 +380,13 @@ const DRIVE_UP_AHEAD: f64 = 60.0;
 /// A layover bus whose stand was taken tries for it again after this many seconds.
 const STAND_RETRY: f64 = 20.0;
 
+/// A tour's bus waiting out its layover in the running lane, with the traffic queued behind
+/// it and nobody to see it, is taken off the road when its trip leaves this long from now or
+/// later (s; omsi-app's `Schedule::lift_blocking_layovers`) ...
+pub const LIFT_MIN_WAIT: f64 = 150.0;
+/// ... and comes back to its first stop this long before its departure (s).
+pub const LIFT_BACK_BEFORE: f64 = 90.0;
+
 /// How far ahead (s) the departure displays look.
 const BOARD_AHEAD: f64 = 2.0 * 3600.0;
 
