@@ -41,6 +41,11 @@ pub struct Target {
     pub route_index: Option<i32>,
     /// `IBIS_TerminusIndex` the entry leads to.
     pub terminus_index: i32,
+    /// Other rows of the depot file for that destination (its ident), which the bus's own
+    /// scripts may show it by: the O530 Facelift's matrix moves Ahlheim's "Impfzentr.
+    /// Essigf." from code 293 to its "E" sign of code 20293 once the route is typed, and the
+    /// entry that had led exactly there was taken for a wrong one.
+    pub terminus_alike: Vec<i32>,
     /// The stop of the route the IBIS should stand at (the duty's next stop).
     pub stop: usize,
 }
@@ -982,26 +987,24 @@ fn debug() -> bool {
     omsi_cfg::flags::OMSI_DEBUG_IBIS.is_set()
 }
 
+/// Whether the IBIS destination row `shown` is the target's (or another row of its name).
+fn terminus_is(t: &Target, shown: f32) -> bool {
+    std::iter::once(t.terminus_index).chain(t.terminus_alike.iter().copied()).any(|i| (shown - i as f32).abs() < 0.5)
+}
+
 fn goal_met(u: &Unit, t: &Target, var: &dyn Fn(VarId) -> Option<f32>) -> bool {
     let is =
         |v: Option<VarId>, x: f32| v.and_then(var).map(|y| (y - x).abs() < 0.5).unwrap_or(true);
     let has_any = u.line.is_some() || u.route.is_some() || u.terminus.is_some();
-    has_any
-        && is(u.line, t.line as f32)
-        && t.route_index.map(|r| is(u.route, r as f32)).unwrap_or(true)
-        && is(u.terminus, t.terminus_index as f32)
+    let terminus = u.terminus.and_then(var).is_none_or(|y| terminus_is(t, y));
+    has_any && is(u.line, t.line as f32) && t.route_index.map(|r| is(u.route, r as f32)).unwrap_or(true) && terminus
 }
 
 /// How many of the target's variables a state shows.
 fn progress(u: &Unit, t: &Target, s: &Sim) -> usize {
-    let is = |v: Option<VarId>, x: f32| {
-        v.is_some() && s.var(v).map(|y| (y - x).abs() < 0.5).unwrap_or(false)
-    };
-    is(u.line, t.line as f32) as usize
-        + t.route_index
-            .map(|r| is(u.route, r as f32) as usize)
-            .unwrap_or(0)
-        + is(u.terminus, t.terminus_index as f32) as usize
+    let is = |v: Option<VarId>, x: f32| v.is_some() && s.var(v).map(|y| (y - x).abs() < 0.5).unwrap_or(false);
+    let terminus = u.terminus.is_some() && s.var(u.terminus).is_some_and(|y| terminus_is(t, y));
+    is(u.line, t.line as f32) as usize + t.route_index.map(|r| is(u.route, r as f32) as usize).unwrap_or(0) + terminus as usize
 }
 
 fn met(u: &Unit, t: &Target, s: &Sim) -> bool {
@@ -1444,33 +1447,9 @@ mod tests {
 
     #[test]
     fn layouts_fit_the_room() {
-        let t = Target {
-            line: 5,
-            suffix: 0,
-            route: Some(1),
-            terminus_code: Some(34),
-            route_index: Some(3),
-            terminus_index: 7,
-            stop: 0,
-        };
-        assert_eq!(
-            layouts(&t, 10),
-            vec![
-                "005000001",
-                "0050000001",
-                "500",
-                "01",
-                "034",
-                "00500",
-                "5",
-                "1",
-                "34"
-            ]
-        );
-        assert_eq!(
-            layouts(&t, 5),
-            vec!["500", "01", "034", "00500", "5", "1", "34"]
-        );
+        let t = Target { line: 5, suffix: 0, route: Some(1), terminus_code: Some(34), route_index: Some(3), terminus_index: 7, stop: 0, ..Default::default() };
+        assert_eq!(layouts(&t, 10), vec!["005000001", "0050000001", "500", "01", "034", "00500", "5", "1", "34"]);
+        assert_eq!(layouts(&t, 5), vec!["500", "01", "034", "00500", "5", "1", "34"]);
         assert_eq!(layouts(&t, 2), vec!["01", "5", "1", "34"]);
         let t = Target {
             line: 137,
@@ -1480,5 +1459,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(layouts(&t, 5), vec!["13700", "005", "137", "5"]);
+    }
+
+    /// The O530 Facelift's matrix shows Ahlheim's route 90101 by the "E" row of its
+    /// destination (code 20293, row 489) rather than the route's own (293, row 232): the
+    /// entry is right, and was taken for a wrong one.
+    #[test]
+    fn a_destination_shown_by_another_row_of_its_name_is_reached() {
+        let u = Unit { line: Some(0), route: Some(1), terminus: Some(2), ..Default::default() };
+        let t = Target { line: 901, route: Some(1), route_index: Some(295), terminus_index: 232, terminus_alike: vec![489], ..Default::default() };
+        let shown = |vals: [f32; 3]| move |id: VarId| vals.get(id as usize).copied();
+        assert!(goal_met(&u, &t, &shown([901.0, 295.0, 232.0])));
+        assert!(goal_met(&u, &t, &shown([901.0, 295.0, 489.0])));
+        assert!(!goal_met(&u, &t, &shown([901.0, 295.0, 392.0])), "another destination");
+        assert!(!goal_met(&u, &t, &shown([901.0, -1.0, 489.0])), "no route");
     }
 }
