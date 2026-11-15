@@ -537,6 +537,16 @@ pub(crate) fn script_test_vehicle(
     varlist: &str,
     stringvarlist: &str,
 ) -> crate::VehicleInstance {
+    script_test_vehicle_with_consts(osc, varlist, stringvarlist, "")
+}
+
+/// [`script_test_vehicle`] with a constfile of the text `consts` (`[const]` entries).
+pub(crate) fn script_test_vehicle_with_consts(
+    osc: &str,
+    varlist: &str,
+    stringvarlist: &str,
+    consts: &str,
+) -> crate::VehicleInstance {
     // (a folder of its own: tests run side by side)
     static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -548,10 +558,13 @@ pub(crate) fn script_test_vehicle(
     std::fs::write(&vars, varlist).unwrap();
     std::fs::write(&strings, stringvarlist).unwrap();
     std::fs::write(&script, osc).unwrap();
+    let constfile = dir.join("const.txt");
+    std::fs::write(&constfile, consts).unwrap();
     let program = omsi_script::compile(&omsi_script::CompileInput {
         scripts: vec![script],
         varlists: vec![vars],
         stringvarlists: vec![strings],
+        constfiles: vec![constfile],
         ..Default::default()
     });
     assert!(program.errors.is_empty(), "{:?}", program.errors);
@@ -1010,6 +1023,7 @@ fn a_line_without_a_number_takes_the_route_that_runs_its_stops() {
 
 mod authored_station;
 mod duty;
+mod extra_suffix;
 mod route;
 
 #[test]
