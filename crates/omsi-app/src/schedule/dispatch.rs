@@ -30,6 +30,26 @@ impl Schedule {
         self.sim.restart_clock(day_time, n);
     }
 
+    /// The tours' buses standing out a long layover in the running lane - at their next
+    /// trip's first stop, or where they set down - with the traffic queued up behind them and
+    /// nobody to see it (`Traffic::blocking_unseen_buses`): each goes off the road while its
+    /// trip leaves `LIFT_MIN_WAIT` or more from now, and the trip comes back to its first stop
+    /// `LIFT_BACK_BEFORE` before it leaves (`ScheduleSim::lifted`). In view, the bus stays and
+    /// the cars behind go round it as they can.
+    pub(super) fn lift_blocking_layovers(&mut self, world: &World, traffic: &mut Traffic, day_time: f64) {
+        if traffic.is_mirror() {
+            return;
+        }
+        for (id, trip_done) in traffic.blocking_unseen_buses(world) {
+            let Some((j, left)) = self.sim.layover_wait(id, trip_done, day_time) else { continue };
+            if left < LIFT_MIN_WAIT || !traffic.remove_car(id) {
+                continue;
+            }
+            self.sim.lifted(id, j, day_time);
+            log::info!("timetable: bus {id} stood out its layover in the road with traffic queued behind it, {left:.0} s before its trip leaves: taken off, back at its first stop {LIFT_BACK_BEFORE:.0} s before");
+        }
+    }
+
     /// The timetable buses at the end of their trip: each takes its tour's next trip on
     /// where it stands, or goes.
     pub(super) fn tour_handover(&mut self, world: &World, traffic: &mut Traffic, day_time: f64) {
@@ -139,13 +159,8 @@ impl Schedule {
     /// The timetable's tick after the vehicle sets (see [`Schedule::tick`]), without the
     /// renderer: the tours' buses at the end of a trip take the next on or go, and a few of
     /// the departures due are put on the road (more while the traffic is `loading`).
-    pub fn tick_spawn(
-        &mut self,
-        world: &World,
-        traffic: &mut Traffic,
-        day_time: f64,
-        loading: bool,
-    ) {
+    pub fn tick_spawn(&mut self, world: &World, traffic: &mut Traffic, day_time: f64, loading: bool) {
+        self.lift_blocking_layovers(world, traffic, day_time);
         self.tour_handover(world, traffic, day_time);
         // a handful per call: spawning a bus builds its meshes, and a whole rush hour at
         // once is a frame that lasts seconds; and only a few tries: a departure that has to
