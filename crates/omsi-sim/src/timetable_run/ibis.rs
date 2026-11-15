@@ -53,7 +53,7 @@ pub fn player_ibis(
     background: bool,
 ) -> Option<crate::ibis::Typist> {
     let h = hof?;
-    let Some(target) = ibis_target(h, line, terminus, stops, stop) else {
+    let Some(target) = ibis_target_for(h, line, terminus, stops, stop, uses_extra_ibis_suffixes(v)) else {
         log::info!(
             "IBIS: terminus '{}' is not in depot file {}",
             terminus.trim(),
@@ -255,6 +255,19 @@ pub fn ibis_target(
     stops: &[&str],
     stop: Option<(usize, &str)>,
 ) -> Option<crate::ibis::Target> {
+    ibis_target_for(hof, line, terminus, stops, stop, false)
+}
+
+/// [`ibis_target`] for a bus that does (`extra_suffixes`, [`uses_extra_ibis_suffixes`]) or
+/// does not draw the letters of the extra IBIS suffixes 71-96.
+pub fn ibis_target_for(
+    hof: &omsi_vehicle::Hof,
+    line: &str,
+    terminus: &str,
+    stops: &[&str],
+    stop: Option<(usize, &str)>,
+    extra_suffixes: bool,
+) -> Option<crate::ibis::Target> {
     let (codes, ti) = ibis_codes(hof, line, terminus, stops)?;
     let code = hof.termini[ti].code;
     // the IBIS looks the codes up itself: the first route of the typed code, the first
@@ -271,6 +284,7 @@ pub fn ibis_target(
     // reads it (a destination matrix testing `IBIS_Linie_Suffix` against its own reserved
     // codes, say) found 0 instead and could take the wrong branch.
     let suffix = match codes.line.unwrap_or(0) % 100 {
+        0 if extra_suffixes => line_suffix_from_text(line) + extra_letter_suffix(line).unwrap_or(0),
         0 => line_suffix_from_text(line),
         suffix => suffix,
     };
@@ -444,6 +458,24 @@ pub fn line_text_from_code(line: u32, suffix: u32) -> Option<String> {
         32 => after('M'),
         _ => None,
     }
+}
+
+/// Whether the bus's destination matrix draws the extra IBIS suffixes: its constfile sets
+/// `Matrix_UseExtraIBISSuffixes` (the Nissan Diesel 96MC II's churaKrueger matrix, which draws
+/// a letter before the line number for the suffixes 71-96). The stock MAN matrices give those
+/// codes other meanings or none, so only such a bus is typed them.
+pub(crate) fn uses_extra_ibis_suffixes(v: &crate::VehicleInstance) -> bool {
+    v.ty.program.constant("Matrix_UseExtraIBISSuffixes").is_some_and(|c| c > 0.5)
+}
+
+/// The extra IBIS suffix (A = 71 ... P = 86 ... Z = 96) of a line named letter first ("P5"),
+/// for a bus that [`uses_extra_ibis_suffixes`]. None where [`line_suffix_from_text`] already
+/// has the stock code of the letter (N and X stay 35 and 36) and for a letter after the
+/// number, which the extra suffixes would draw in front of it.
+pub(crate) fn extra_letter_suffix(line: &str) -> Option<u32> {
+    let (letter, _) = line_prefix(line)?;
+    (line_suffix_from_text(line) == 0 && letter.is_ascii_uppercase())
+        .then(|| 70 + (letter as u32 - 'A' as u32 + 1))
 }
 
 /// The numeric part of a HOF line code is the line; its route suffix is a
@@ -716,6 +748,12 @@ fn set_destination_at_display(
         None => line_code_from_text(line, None),
     }
     .unwrap_or_else(|| line_num.max(0.0) as u32 * 100);
+    // a bus with extra IBIS suffixes shows the letter of "P5" (suffix 86) where the stock codes
+    // have none for it
+    let line_code = match extra_letter_suffix(line) {
+        Some(suffix) if line_code % 100 == 0 && uses_extra_ibis_suffixes(v) => line_code + suffix,
+        _ => line_code,
+    };
     let line_suffix = (line_code % 100) as f32;
     // a lettered line's number and a line without digits' ("E", "TML") are the depot
     // file's route code's: its digits gave none, and the IBIS showed line 0
