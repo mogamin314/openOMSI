@@ -152,6 +152,37 @@ pub fn detect(bytes: &[u8]) -> CodePage {
     detect_on(bytes, system_code_page())
 }
 
+/// Whether `bytes` are text of the double-byte code page `page`: they read in it without a
+/// broken character, without a user-defined one (no content writes those; they are the
+/// Private Use Area in Unicode), and in Shift-JIS with at least one character that a lead
+/// byte 0x81-0x9F starts - kana, the common kanji, the full-width signs: Japanese text is
+/// never without them. A German file is all letters and accented letters, and on a Japanese
+/// Windows a short one read as Shift-JIS: "Eichenhöhe" (ö before h, F6 68) became a
+/// user-defined character, ä before a letter a rare kanji, ß and Ä half-width katakana. Its
+/// stops then matched the depot file's no more (Ahlheim's vaccination shuttle had no
+/// route, and its Faremaster announced no stop).
+fn reads_as(page: CodePage, bytes: &[u8]) -> bool {
+    let Some(text) = page.encoding().decode_without_bom_handling_and_without_replacement(bytes) else {
+        return false;
+    };
+    if text.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
+        return false;
+    }
+    if page != CodePage::ShiftJis {
+        return true;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            0x81..=0x9F => return true,
+            // one byte: ASCII, 0x80, 0xA0 and the half-width katakana
+            ..=0xDF => i += 1,
+            _ => i += 2,
+        }
+    }
+    false
+}
+
 fn detect_on(bytes: &[u8], system: Option<CodePage>) -> CodePage {
     if bytes.is_ascii() {
         return CodePage::Windows1252;
@@ -164,11 +195,7 @@ fn detect_on(bytes: &[u8], system: Option<CodePage>) -> CodePage {
     // a lead byte before a space), and read as GBK all the same, a Russian HOF's stops lost
     // their names and no longer matched the map's
     if let Some(page) = system.filter(|p| *p != CodePage::Windows1250) {
-        if page
-            .encoding()
-            .decode_without_bom_handling_and_without_replacement(bytes)
-            .is_some()
-        {
+        if reads_as(page, bytes) {
             return page;
         }
     }
@@ -576,6 +603,30 @@ mod tests {
             detect_on(&ru, CodePage::double_byte(936)),
             CodePage::Windows1251
         );
+    }
+
+    /// A short German file on a Japanese Windows reads as Shift-JIS without a broken
+    /// character: Ahlheim's trip file "Eichenhöhe Bf Stg. 1A" (ö before h, a user-defined
+    /// character) no longer matched the depot file's stop, read as 1252.
+    #[test]
+    fn a_western_file_on_a_japanese_system_is_not_shift_jis() {
+        let sjis = CodePage::double_byte(932);
+        let ttp = cp1252("[trip]\r\n901_EBF_UBE\r\nImpfzentr.Essigf.\r\nE\r\n\r\n[station]\r\n5699262\r\n0\r\nEichenhöhe Bf Stg. 1A\r\n");
+        assert_eq!(detect_on(&ttp, sjis), CodePage::Windows1252);
+        assert!(detect_on(&ttp, sjis).encoding().decode_without_bom_handling(&ttp).0.contains("Eichenhöhe Bf Stg. 1A"));
+        // ä before a letter reads as a rare kanji, ß and Ä as half-width katakana
+        for s in ["Bäckerei", "Straße", "Ärztehaus", "Café Müller"] {
+            assert_eq!(detect_on(&cp1252(s), sjis), CodePage::Windows1252, "{s}");
+        }
+        assert_eq!(detect_on(&cp1251("ЛиАЗ"), sjis), CodePage::Windows1251);
+        // Japanese stays Japanese: kana, common kanji, kanji alone
+        for s in ["Vehicles\\路線バス\\x.bus", "東京駅", "ばす停", "ｶﾀｶﾅと駅"] {
+            let b = encoding_rs::SHIFT_JIS.encode(s).0.into_owned();
+            assert_eq!(detect_on(&b, sjis), CodePage::ShiftJis, "{s}");
+        }
+        // and a Chinese system still reads GBK
+        let gbk = encoding_rs::GBK.encode("公交车站").0.into_owned();
+        assert_eq!(detect_on(&gbk, CodePage::double_byte(936)), CodePage::Gbk);
     }
 
     #[test]
