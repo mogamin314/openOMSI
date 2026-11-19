@@ -712,6 +712,27 @@ mod tests {
         assert!(!hof.has_line("M41"));
     }
 
+    /// X10 Berlin's own depot codes the X10 as line 10 (010xx), no line in the 500s or 900s:
+    /// a lettered line finds the routes of its number there, and only there.
+    #[test]
+    fn lettered_lines_find_their_number_where_no_line_is_encoded() {
+        let trip = |code: &str, route: &str| InfoTrip { code: code.into(), route: route.into(), line: "XXX".into(), ..Default::default() };
+        let mut hof = Hof {
+            info_trips: vec![trip("01001", "110"), trip("01003", "87"), trip("01004", "50"), trip("01901", "87"), trip("62501", "87")],
+            ..Default::default()
+        };
+        assert_eq!(routes_to(&hof, "X10", &[87]), vec![1]);
+        assert_eq!(routes_to(&hof, "M19", &[87]), vec![3]);
+        assert_eq!(routes_to(&hof, "X12", &[87]), Vec::<usize>::new());
+        assert_eq!(routes_to(&hof, "625", &[87]), vec![4]);
+        // (a depot file that has the 500s keeps them for the X lines)
+        hof.info_trips.push(trip("51003", "87"));
+        assert_eq!(routes_to(&hof, "X10", &[87]), vec![5]);
+        hof.info_trips.pop();
+        hof.info_trips.push(trip("91003", "87"));
+        assert_eq!(routes_to(&hof, "X10", &[87]), Vec::<usize>::new());
+    }
+
     use super::*;
 
     /// #896: the bus's own depot of the map's place, not the first of its folder.
@@ -1077,19 +1098,15 @@ pub fn routes_to(hof: &Hof, line: &str, codes: &[i32]) -> Vec<usize> {
     let line_digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
     let line_number = line_digits.parse::<u32>().ok();
     let encoded = encoded_hof_line(trimmed);
-    hof.info_trips
+    let found: Vec<usize> = hof
+        .info_trips
         .iter()
         .enumerate()
         .filter(|(_, t)| {
             if !codes.contains(&omsi_cfg::parse_i32(&t.route)) {
                 return false;
             }
-            let hof_line = t
-                .line
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .or_else(|| t.code.trim().parse::<u32>().ok().map(|c| c / 100));
+            let hof_line = trip_line_number(t);
             t.line.trim().eq_ignore_ascii_case(trimmed)
                 || (!line_digits.is_empty() && t.line.trim() == line_digits)
                 || (line_number.is_some()
@@ -1097,7 +1114,45 @@ pub fn routes_to(hof: &Hof, line: &str, codes: &[i32]) -> Vec<usize> {
                 || encoded.is_some_and(|enc| hof_line == Some(enc))
         })
         .map(|(i, _)| i)
+        .collect();
+    if !found.is_empty() {
+        return found;
+    }
+    // A depot file that codes no line in the hundreds of the lettered lines (X 5xx, N 9xx)
+    // has a lettered line under its number, the letter being the IBIS's suffix: X10 Berlin's
+    // own depot has the X10 as routes 010xx (typed 10, suffix 36). Found by 510 alone it had
+    // none, the IBIS got the line and the destination without a route, and the buses whose
+    // announcements follow the route's stop list (the CW Iveco's, the O530's) said nothing.
+    let Some(number) = letter_line_number(trimmed) else { return found };
+    if hof.info_trips.iter().any(|t| trip_line_number(t).is_some_and(|n| (500..600).contains(&n) || (900..1000).contains(&n))) {
+        return found;
+    }
+    hof.info_trips
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            codes.contains(&omsi_cfg::parse_i32(&t.route))
+                && t.code.trim().parse::<u32>().ok().map(|c| c / 100) == Some(number)
+        })
+        .map(|(i, _)| i)
         .collect()
+}
+
+/// The line number of a depot file's route: its line field when that is a number, else its
+/// code without the route's two digits.
+fn trip_line_number(t: &InfoTrip) -> Option<u32> {
+    t.line.trim().parse::<u32>().ok().or_else(|| t.code.trim().parse::<u32>().ok().map(|c| c / 100))
+}
+
+/// The number of a lettered line ("X10" → 10, "M19" → 19): one letter, then digits only.
+fn letter_line_number(line: &str) -> Option<u32> {
+    let mut chars = line.chars();
+    chars.next().filter(|c| c.is_ascii_alphabetic())?;
+    let rest = chars.as_str();
+    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse::<u32>().ok().filter(|n| *n > 0)
 }
 
 /// The routes a driver may type for a trip of `line` to a terminus with one of `codes`
