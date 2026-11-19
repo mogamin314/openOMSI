@@ -883,6 +883,16 @@ impl Typist {
         self.outcome.as_ref()
     }
 
+    /// The IBIS was written without typing (the keys did nothing, the bus's electrics still
+    /// off): leave its stop counter where the typing would have, at the duty's stop of the
+    /// route's list. A typed route sets it to 0 first, then the next-stop key moves it on; a
+    /// direct write kept whatever the script had counted before any route was set - the
+    /// Nissan 96MC II's IBIS-2, which steps on every change of the timetable's stop, had
+    /// stepped twice on the first frames, so on a duty it announced a stop ahead.
+    pub fn place_at_stop(&self, v: &mut VehicleInstance) {
+        place_at_stop(&self.unit, &self.target, &mut v.state.vars);
+    }
+
     /// Play the plan on the bus; false once it is over.
     pub fn tick(&mut self, v: &mut VehicleInstance, dt: f32) -> bool {
         if let Some(rx) = self.planning.as_ref() {
@@ -1441,9 +1451,37 @@ fn confirm(u: &Unit, t: &Target, s: &mut Sim, enter: &str) {
     }
 }
 
+/// [`Typist::place_at_stop`] on the bus's variables: the unit's stop counter set to the
+/// target's stop, when the target has a route (no route, no list to count in).
+fn place_at_stop(u: &Unit, t: &Target, vars: &mut [f32]) {
+    if t.route_index.is_none() {
+        return;
+    }
+    if let Some(x) = u.busstop.and_then(|bs| vars.get_mut(bs as usize)) {
+        *x = t.stop as f32;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Westcountry 3 on the Nissan 96MC II: its IBIS had counted two stops before the duty
+    /// was written in directly; the counter is put back on the duty's stop.
+    #[test]
+    fn a_direct_write_puts_the_stop_counter_on_the_duty_stop() {
+        let u = Unit { busstop: Some(1), ..Default::default() };
+        let mut vars = [0.0, 2.0];
+        place_at_stop(&u, &Target { route_index: Some(8), stop: 0, ..Default::default() }, &mut vars);
+        assert_eq!(vars, [0.0, 0.0]);
+        place_at_stop(&u, &Target { route_index: Some(8), stop: 5, ..Default::default() }, &mut vars);
+        assert_eq!(vars, [0.0, 5.0], "a duty taken up mid-trip");
+        let mut vars = [0.0, 2.0];
+        place_at_stop(&u, &Target { route_index: None, stop: 0, ..Default::default() }, &mut vars);
+        assert_eq!(vars, [0.0, 2.0], "no route found: left alone");
+        place_at_stop(&Unit::default(), &Target { route_index: Some(8), ..Default::default() }, &mut vars);
+        assert_eq!(vars, [0.0, 2.0], "a unit without a stop counter");
+    }
 
     #[test]
     fn layouts_fit_the_room() {

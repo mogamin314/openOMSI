@@ -32,6 +32,7 @@ impl Player {
                     &terminus,
                     &stops,
                 );
+                typist.place_at_stop(&mut self.vehicle);
             }
         }
     }
