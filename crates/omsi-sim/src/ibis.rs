@@ -24,8 +24,11 @@
 
 use crate::{VehicleHost, VehicleInstance};
 use hashbrown::HashSet;
-use omsi_script::{BlockId, Op, Program, State, VarId, Vm};
+use omsi_script::{BlockId, Op, Program, State, StrVarId, VarId, Vm};
 use std::sync::Arc;
+
+mod faremaster;
+pub use faremaster::faremaster_came_up;
 
 /// What the IBIS should show when the typing is done.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -782,6 +785,8 @@ pub struct Typist {
     outcome: Option<Result<String, String>>,
     /// The plan still being looked for on a worker thread.
     planning: Option<std::sync::mpsc::Receiver<Result<Plan, String>>>,
+    /// The bus's Faremaster, typed instead of the IBIS keys (see [`faremaster`]).
+    faremaster: Option<faremaster::Faremaster>,
 }
 
 impl Typist {
@@ -790,61 +795,37 @@ impl Typist {
     /// runs take from a tenth of a second (the stock IBIS) to a second and a half (a unit
     /// that boots, wants a log-in and asks twice): in `background` they run on a worker
     /// thread and the typing starts when they are done - the keys come a little later than
-    /// the trial had them, which only finds the unit further along.
-    pub fn new(
-        v: &VehicleInstance,
-        target: Target,
-        operable: &dyn Fn(&str) -> bool,
-        background: bool,
-    ) -> Typist {
+    /// the trial had them, which only finds the unit further along. `duty`: the player's duty
+    /// is typed, which may press a Faremaster's keys the cockpit does not show.
+    pub fn new(v: &VehicleInstance, target: Target, operable: &dyn Fn(&str) -> bool, background: bool, duty: bool) -> Typist {
         let p = v.ty.program.clone();
-        let unit = Unit::learn(&p, operable);
-        if debug() {
-            log::info!("IBIS unit: {}; target {target:?}", unit.describe(&p));
+        let mut unit = Unit::learn(&p, operable);
+        let fm = faremaster::Faremaster::learn(&p, operable, duty);
+        if let Some(f) = &fm {
+            // (the plan waits on the Faremaster's own screens)
+            unit.mode = Some(f.mode);
         }
-        let base = Sim {
-            program: p.clone(),
-            state: v.state.clone(),
-            host: v.host.scratch(),
-            vm: Vm::new(),
-            t: 0.0,
-            presses: Vec::new(),
-            mode: unit.mode,
-        };
-        let mut typist = Typist {
-            target: target.clone(),
-            unit: unit.clone(),
-            plan: None,
-            t: 0.0,
-            slip: 0.0,
-            waited: 0.0,
-            next: 0,
-            releases: Vec::new(),
-            outcome: None,
-            planning: None,
-        };
+        if debug() {
+            log::info!("IBIS unit: {}{}; target {target:?}", unit.describe(&p), if fm.is_some() { " (Faremaster)" } else { "" });
+        }
+        let base = Sim { program: p.clone(), state: v.state.clone(), host: v.host.scratch(), vm: Vm::new(), t: 0.0, presses: Vec::new(), mode: unit.mode };
+        let mut typist = Typist { target: target.clone(), unit: unit.clone(), plan: None, t: 0.0, slip: 0.0, waited: 0.0, next: 0, releases: Vec::new(), outcome: None, planning: None, faremaster: fm.clone() };
         let search = move || {
             let t0 = std::time::Instant::now();
             DEADLINE.with(|d| d.set(Some(t0 + trial_budget())));
-            let found = find_plan(&unit, &target, base);
+            let found = match &fm {
+                Some(f) => f.plan(&unit, &target, base),
+                None => find_plan(&unit, &target, base).ok_or_else(String::new),
+            };
             DEADLINE.with(|d| d.set(None));
-            let found = found.filter(|_| t0.elapsed() < trial_budget());
+            let found = found.and_then(|pl| if t0.elapsed() < trial_budget() { Ok(pl) } else { Err(String::new()) });
             match found {
-                Some(pl) => {
-                    log::info!(
-                        "IBIS: {} ({} keys over {:.1} s, found in {:.0} ms)",
-                        pl.summary,
-                        pl.presses.len(),
-                        pl.length,
-                        t0.elapsed().as_secs_f64() * 1000.0
-                    );
+                Ok(pl) => {
+                    log::info!("IBIS: {} ({} keys over {:.1} s, found in {:.0} ms)", pl.summary, pl.presses.len(), pl.length, t0.elapsed().as_secs_f64() * 1000.0);
                     Ok(pl)
                 }
-                None => Err(format!(
-                    "no way to type the duty found ({}; {:.0} ms of trials)",
-                    unit.describe(&p),
-                    t0.elapsed().as_secs_f64() * 1000.0
-                )),
+                Err(why) if !why.is_empty() => Err(format!("{why} ({:.0} ms of trials)", t0.elapsed().as_secs_f64() * 1000.0)),
+                Err(_) => Err(format!("no way to type the duty found ({}; {:.0} ms of trials)", unit.describe(&p), t0.elapsed().as_secs_f64() * 1000.0)),
             }
         };
         if background {
@@ -871,11 +852,11 @@ impl Typist {
         }
     }
 
-    /// Whether the IBIS variables show the target.
+    /// Whether the IBIS variables show the target (and a Faremaster its stops list of the
+    /// target's route).
     pub fn shows(&self, v: &VehicleInstance) -> bool {
-        goal_met(&self.unit, &self.target, &|id| {
-            v.state.vars.get(id as usize).copied()
-        })
+        let var = |id: VarId| v.state.vars.get(id as usize).copied();
+        goal_met(&self.unit, &self.target, &var) && self.faremaster.as_ref().is_none_or(|f| f.shows(&self.target, &var))
     }
 
     /// The result once the typing is over: what was typed, or why it could not be.
@@ -964,6 +945,9 @@ impl Typist {
         }
         let summary = plan.summary.clone();
         if self.shows(v) {
+            if let Some(f) = &self.faremaster {
+                f.place_at_stop(&self.target, &mut v.state.vars);
+            }
             self.finish(v, Ok(summary));
         } else {
             let got = [self.unit.line, self.unit.route, self.unit.terminus]
