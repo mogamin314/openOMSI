@@ -77,6 +77,17 @@ impl Player {
         }
     }
 
+    /// The bus's Faremaster has just booted (`omsi_sim::ibis::faremaster_came_up`) and the duty
+    /// wants typing again: a cold bus switched on after the duty was chosen, or the electrics
+    /// back after the standby that cleared its line. Not while a typing runs or the auto-start
+    /// is on (it types the duty when it is done).
+    pub(crate) fn faremaster_wants_duty(&mut self) -> bool {
+        omsi_sim::ibis::faremaster_came_up(&self.vehicle, &mut self.faremaster_mode)
+            && self.duty_typed
+            && self.ibis_typist.is_none()
+            && self.startup.is_none()
+    }
+
     /// The game types the duty into the IBIS by itself: no plugin leaves it to the driver.
     pub(crate) fn ibis_auto(&self) -> bool {
         self.ibis_holds.is_empty()
@@ -93,7 +104,10 @@ impl Player {
             self.duty_trip_pending = true;
             self.ibis_shown = None;
         }
-        if self.duty_trip_pending && self.duty_typed && self.ibis_auto() {
+        // (and a Faremaster that has just booted, which knows no line until it is typed)
+        // (not while a plugin holds the IBIS: the trip change waits for it, as above)
+        let booted = self.faremaster_wants_duty() && self.ibis_auto();
+        if (self.duty_trip_pending && self.duty_typed && self.ibis_auto()) || booted {
             let (trip, stop) = d.trip_for_ibis();
             self.set_duty_destination(trip, stop);
             self.duty_trip_pending = false;
@@ -143,16 +157,19 @@ impl Player {
                 (stop, name),
             ));
         } else {
-            self.type_destination(&trip.line, &trip.terminus, &stops, (stop, &name));
+            self.type_destination(&trip.line, &trip.terminus, &stops, (stop, &name), true);
         }
     }
 
+    /// Type a trip into the IBIS. `duty`: the player's duty (a Faremaster is then typed on by
+    /// its triggers even where the cockpit has none of its keys).
     pub(crate) fn type_destination(
         &mut self,
         line: &str,
         terminus: &str,
         stops: &[String],
         stop: (usize, &str),
+        duty: bool,
     ) {
         if let Some((mut old, ..)) = self.ibis_typist.take() {
             old.abandon(&mut self.vehicle);
@@ -186,6 +203,7 @@ impl Player {
             Some(stop),
             &operable,
             self.ibis_background,
+            duty,
         ) {
             Some(typist) => {
                 self.ibis_typist = Some((
@@ -380,12 +398,8 @@ impl Player {
             term.texture_id.clone()
         };
         let line = route_line(t);
-        log::info!(
-            "HTML page: route {i} '{}' (line '{line}' (file: '{}') to '{wanted}')",
-            t.name.trim(),
-            t.line.trim()
-        );
-        self.type_destination(&line, &wanted, &stops, (0, &name));
+        log::info!("HTML page: route {i} '{}' (line '{line}' (file: '{}') to '{wanted}')", t.name.trim(), t.line.trim());
+        self.type_destination(&line, &wanted, &stops, (0, &name), false);
     }
 }
 
