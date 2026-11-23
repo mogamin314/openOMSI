@@ -40,7 +40,8 @@ pub fn set_ai_destination_at(
 /// The `ai_scheduled_settarget` trigger is only used for a hand-cranked roller blind, which
 /// no IBIS drives, and only with the main switch already on: fired before the start-up it
 /// switched the main switch on, and the start-up's toggle then switched the NL202's
-/// electrics off again.
+/// electrics off again. `duty`: the trip is the player's duty, which a Faremaster is typed
+/// for even where its keys are not in the cockpit (see `crate::ibis::Typist::new`).
 #[allow(clippy::too_many_arguments)]
 pub fn player_ibis(
     v: &mut crate::VehicleInstance,
@@ -51,6 +52,7 @@ pub fn player_ibis(
     stop: Option<(usize, &str)>,
     operable: &dyn Fn(&str) -> bool,
     background: bool,
+    duty: bool,
 ) -> Option<crate::ibis::Typist> {
     let h = hof?;
     let Some(target) = ibis_target_for(h, line, terminus, stops, stop, uses_extra_ibis_suffixes(v)) else {
@@ -77,7 +79,7 @@ pub fn player_ibis(
         target.terminus_code,
         target.stop
     );
-    Some(crate::ibis::Typist::new(v, target, operable, background))
+    Some(crate::ibis::Typist::new(v, target, operable, background, duty))
 }
 
 /// The player's IBIS set without typing: the IBIS variables written as the IBIS script
