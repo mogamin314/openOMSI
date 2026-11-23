@@ -185,6 +185,7 @@ impl Player {
             Some(stop),
             &operable,
             self.ibis_background,
+            false,
         ) {
             Some(typist) => {
                 self.ibis_typist = Some((
