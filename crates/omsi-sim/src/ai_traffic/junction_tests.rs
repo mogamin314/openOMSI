@@ -1077,6 +1077,73 @@ fn an_entry_may_go_past_a_stalled_ring_queue() {
     );
 }
 
+/// A small roundabout driven anticlockwise, with an entry joining it every quarter, built
+/// as a map builds one: per quarter `k` (from the south point round, east, north, west)
+/// the short piece out of the join before (lane 3k, `out` m), the piece between the joins
+/// (3k+1, `piece` m) and the joining piece (3k+2, 6 m), which with the entry 12+k ending
+/// where it ends is junction object 20+k. Returns the ring and its radius.
+fn short_ring(out: f64, piece: f64) -> (Network, f64) {
+    let quarter = out + piece + 6.0;
+    let r = quarter / std::f64::consts::FRAC_PI_2;
+    let at = |bearing: f64| DVec3::new(r * bearing.to_radians().sin(), r * bearing.to_radians().cos(), 0.0);
+    let mut lanes = Vec::new();
+    for k in 0..4 {
+        let join = 180.0 - 90.0 * k as f64;
+        let mut b = join + 90.0;
+        for (p, len) in [out, piece, 6.0].into_iter().enumerate() {
+            let lane = LaneBuilder::arc(at(b), b - 90.0, len, -r, 0.0, LaneKind::Street, 3.0);
+            lanes.push(if p == 2 { object(lane, 20 + k as i64, 0) } else { lane });
+            b -= (len / r).to_degrees();
+        }
+    }
+    for k in 0..4 {
+        // (the entry of the south join, as `roundabout`'s, turned to join `k`)
+        let phi = (-90.0 * k as f64).to_radians();
+        let (x, y) = (-12.0, -r - 12.0);
+        let start = DVec3::new(x * phi.cos() + y * phi.sin(), -x * phi.sin() + y * phi.cos(), 0.0);
+        lanes.push(object(LaneBuilder::arc(start, phi.to_degrees(), 12.0 * std::f64::consts::FRAC_PI_2, 12.0, 0.0, LaneKind::Street, 3.0), 20 + k as i64, 1));
+    }
+    let mut net = Network { lanes, ..Default::default() };
+    net.link(1.5);
+    (net, r)
+}
+
+#[test]
+fn a_ring_of_short_pieces_does_not_lock_on_its_joins() {
+    // One car stands at every join's line, each waiting for room past its join, where the
+    // next one stands at its own line: a car's body fits there, a car and the gap a driver
+    // keeps do not. That is no full ring - all four can drive on - but every car waited
+    // for the next for good (Ahlheim 4 by Finkenberger Markt, 2026-11-23: the ring and its
+    // four arms stood until cars standing 200 s were taken off).
+    let f = Fixture::new();
+    // (as the map's: room past the join for a body of 4.5 m and 2.4 m more)
+    let (out, piece) = (5.0, 7.0);
+    let (net, _) = short_ring(out, piece);
+    let mut t = plain(&f, net);
+    assert!(t.net.lanes[..12].iter().all(|l| l.ring) && !t.net.lanes[12].ring, "the ring is found");
+    for k in 0..4 {
+        assert!(t.net.crossings[12 + k].iter().any(|c| c.other == 3 * k + 2 && c.merge), "entry {k} joins the ring");
+    }
+    let ids: Vec<u64> = (0..4).map(|k| car(&mut t, &f, 3 * k + 1, 0.0, 0x1c1 + k as u64, 0.0)).collect();
+    for c in t.cars.iter_mut() {
+        // (at the line, waiting there already)
+        c.state.s = piece as f32 - c.state.front - 0.6;
+        c.exit_wait = true;
+    }
+    let (body, gap) = {
+        let c = get(&t, ids[0]);
+        (c.state.front + c.state.rear, c.state.min_gap)
+    };
+    let room = out as f32 + (piece as f32 - get(&t, ids[1]).state.front - 0.6 - get(&t, ids[1]).state.rear);
+    assert!(room > body + 0.5 && room < body + gap.max(1.0) + EXIT_HYSTERESIS, "the scene: room {room:.1} m, body {body:.1} m, gap {gap:.1} m");
+    let start: Vec<f32> = ids.iter().map(|&id| get(&t, id).state.odometer).collect();
+    ticks(&mut t, 30.0);
+    for (k, &id) in ids.iter().enumerate() {
+        let c = get(&t, id);
+        assert!(c.state.odometer - start[k] > 20.0, "car {k} drove {:.1} m in 30 s (lane {} s {:.1}, why {:?}, at the junction {:?}, holds {:?})", c.state.odometer - start[k], c.state.lane, c.state.s, c.why, c.junction_why, c.holds);
+    }
+}
+
 /// A junction object of a path north (path 0, lane 1, `[crossingproblem]` as given) and
 /// a path west crossing it (path 1, lane 3), each with its road in (lanes 0, 2) and out
 /// (4, 5).

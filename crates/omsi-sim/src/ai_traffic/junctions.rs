@@ -332,6 +332,10 @@ pub fn crossing_arrival(
 /// goes (see `TrafficSim::junction_stop`).
 pub const EXIT_HYSTERESIS: f32 = 3.0;
 
+/// Metres beyond its body a car driving on round a ring wants on the exit of a join before
+/// it goes (see `TrafficSim::ring_join`).
+pub const RING_EXIT_MARGIN: f32 = 0.5;
+
 /// Comfortable braking of a vehicle on a junction's exit, for where it will have stopped
 /// (m/s², see `queued_exit_vehicle`).
 pub const EXIT_BRAKE: f32 = 2.0;
@@ -814,30 +818,13 @@ impl TrafficSim {
             courtesy = false;
             holds.retain(|h| !matches!(h.1, Hold::Rule | Hold::Courtesy));
         }
-        let need = st.front
-            + self.cars[i].tail
-            + st.min_gap
-            + if self.cars[i].exit_wait {
-                EXIT_HYSTERESIS
-            } else {
-                0.0
-            };
-        let (exit_full, exit_car) = if jn.inside {
-            (false, None)
+        // (round a ring, the room for its body: see `ring_join`)
+        let need = if self.ring_join(i, jn) {
+            st.front + self.cars[i].tail + RING_EXIT_MARGIN
         } else {
-            self.exit_room(
-                i,
-                jn,
-                way,
-                lead,
-                on_lane,
-                book,
-                need,
-                committed,
-                started || cannot_stop_comfortably,
-                &mut why,
-            )
+            st.front + self.cars[i].tail + st.min_gap + if self.cars[i].exit_wait { EXIT_HYSTERESIS } else { 0.0 }
         };
+        let (exit_full, exit_car) = if jn.inside { (false, None) } else { self.exit_room(i, jn, way, lead, on_lane, book, need, committed, started || cannot_stop_comfortably, &mut why) };
         if let Some(id) = exit_car {
             holds.push((id, Hold::Exit));
         }
@@ -1058,8 +1045,9 @@ impl TrafficSim {
             }
         }
         // don't block the box: the queue ahead stands beyond the line and the car would
-        // stop behind it in a meeting place of its way through
-        if late {
+        // stop behind it in a meeting place of its way through (not round a ring: see
+        // `ring_join`)
+        if late || self.ring_join(i, jn) {
             return (false, None);
         }
         let Some(l) = lead.filter(|l| l.speed < 1.5 && l.acc < 0.5) else {
@@ -1100,6 +1088,22 @@ impl TrafficSim {
             return (true, self.cars[i].lead_info.map(|x| x.0));
         }
         (false, None)
+    }
+
+    /// Car `i` drives on round a ring through junction `jn`, where an entry joins it: it is
+    /// on the ring, and the junction and its exit are the ring's. Such a car needs room on
+    /// the exit for its body only (`RING_EXIT_MARGIN`), and may stop with its tail in the
+    /// join behind a car standing beyond it. A map builds a small ring from short pieces
+    /// between its joins (7 m at Ahlheim 4's by Finkenberger Markt), and a car with a
+    /// driver's gap and `EXIT_HYSTERESIS` does not fit on one: with a car standing at every
+    /// join's line, each waited for room behind the next for good - a ring of five cars
+    /// some 20 m apart and its four arms stood until cars that had stood 200 s were taken
+    /// off. The entry that joins gives way to the ring, so the ring's car in the join holds
+    /// up only cars that wait for it anyway; the entries' cars keep the whole rule, so the
+    /// ring is not filled from its arms.
+    fn ring_join(&self, i: usize, jn: &Junction) -> bool {
+        let ring = |l: usize| self.net.lanes.get(l).is_some_and(|x| x.ring);
+        ring(self.cars[i].state.lane) && jn.lanes.iter().all(|&(l, _)| ring(l)) && jn.exit.is_some_and(|e| ring(e.0))
     }
 
     /// Does a car waiting at the line for the oncoming traffic only pull into junction `jn`
