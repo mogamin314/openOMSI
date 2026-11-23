@@ -325,7 +325,7 @@ fn ibis_probe(v: &mut omsi_sim::VehicleInstance, bus: &std::path::Path) -> Strin
         _ => (ti, term),
     };
     let target = omsi_sim::ibis::Target { line, suffix, route, terminus_code: if route.is_some() { None } else { Some(term.code as u32) }, route_index: route.map(|_| 0), terminus_index: ti as i32, stop: 0, ..Default::default() };
-    let mut typist = omsi_sim::ibis::Typist::new(v, target, &|_| true, false);
+    let mut typist = omsi_sim::ibis::Typist::new(v, target, &|_| true, false, false);
     let mut t = 0.0;
     while t < 120.0 && typist.tick(v, 1.0 / 30.0) {
         v.update(1.0 / 30.0);

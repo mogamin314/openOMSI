@@ -811,6 +811,7 @@ fn new_player(
         ibis_duty: None,
         blind_pick: None,
         ibis_typist: None,
+        faremaster_mode: None,
         duty_typed: false,
         duty_trip_pending: false,
         ibis_shown: None,

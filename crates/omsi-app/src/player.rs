@@ -295,6 +295,9 @@ pub(crate) struct Player {
     pub(crate) blind_pick: Option<schedule::BlindPick>,
     /// The IBIS being typed, with the line and terminus it is typed for.
     pub(crate) ibis_typist: Option<(omsi_sim::ibis::Typist, String, String, Vec<String>)>,
+    /// The Faremaster's mode in the last frame of the duty, to see it boot
+    /// (`Player::faremaster_wants_duty`).
+    pub(crate) faremaster_mode: Option<f32>,
     /// The duty is typed into the IBIS by itself (after Shift+U or `--autostart`): a new
     /// trip of the duty is typed too.
     pub(crate) duty_typed: bool,
@@ -1098,7 +1101,7 @@ impl Player {
             self.saloon_lights_after_dark();
         }
         if let Some((line, terminus, stops, stop)) = self.ibis_duty.take() {
-            self.type_destination(&line, &terminus, &stops, (stop.0, &stop.1));
+            self.type_destination(&line, &terminus, &stops, (stop.0, &stop.1), true);
         }
         false
     }
