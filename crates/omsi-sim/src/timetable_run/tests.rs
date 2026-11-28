@@ -1021,6 +1021,87 @@ fn a_line_without_a_number_takes_the_route_that_runs_its_stops() {
     assert_eq!((v.var("IBIS_LinieKurs"), v.var("IBIS_Linie_Suffix")), (Some(901.0), Some(1.0)));
 }
 
+/// Ahlheim 4's school line E96 is line 496 in its depot file (route 49601 to terminus 282,
+/// "E96 Mat-Nat-Gym"), which no letter rule finds by its number: the IBIS was typed line 96
+/// with no route and destination 170, and the CW Iveco, whose announcements follow the
+/// route's stop list, said nothing. The route is the one that runs the trip's stops, its
+/// own line's (496, not E97's 497 through the same stops), typed as it is - line 496 without
+/// the E suffix, which the number already stands for. The same for night line NE1 (401),
+/// whose number does not lead. Rows as in Ahlheim 4_neu.hof, stops as in E96_SRU_MNG.ttp.
+#[test]
+fn a_lettered_line_the_depot_numbers_otherwise_takes_the_route_that_runs_its_stops() {
+    let stops = [
+        "Dommeringsweide", "Kattberg", "Seltersberg", "Van-Dyck-Strasse", "Krumme Hornstrasse",
+        "Vollmestrasse", "Poststrasse", "Behrendtstrasse", "Neuenhauser Strasse", "Eichenhoehe Bf",
+        "Stitzwiese", "Muensterplatz", "Wilhelmswache", "Mathematisch-Naturwissenschaftliches Gymnasium",
+    ];
+    let mut text = String::from(
+        "[name]\r\nAhlheim 4_neu\r\n\r\nstringcount_terminus\r\n26\r\n\r\nstringcount_busstop\r\n9\r\n\r\n\
+         [addterminus_list]\r\n\
+         {ALLEX}\t1\tBetriebsfahrt\tBETRIEBSFAHRT\tBetriebsfahrt\t\t\tBetriebsfahrt.tga\tBetriebsfahrt\r\n\
+         \t170\tMathem-Naturw-Gym\tMAT NAT GYM\tMathematisch-\tNaturw.-Gymnasium\t\tLeerfeld.tga\tMat-Nat-Gym\r\n\
+         \t282\tMathem-Naturw-Gym\tMAT NAT GYM\tMathematisch-\tNaturw.-Gymnasium\t\tEinsatzwagen.tga\tE96 Mat-Nat-Gym\r\n\
+         \t283\tDommeringsweide\tDOMMERINGSWEI\tSchrucken\tDommeringsweide\t\tEinsatzwagen.tga\tE96 Dommeringsweide\r\n\
+         \t284\tMathem-Naturw-Gym\tMAT NAT GYM\tMathematisch-\tNaturw.-Gymnasium\t\tEinsatzwagen.tga\tE97 Mat-Nat-Gym\r\n\
+         [end]\r\n\r\n[addbusstop_list]\r\n",
+    );
+    let shown = [
+        "Dommeringsweide", "Kattberg", "Seltersberg", "Van-Dyck-Str.", "Krumme Hornstr.", "Vollmestr.",
+        "Poststr.", "Behrendtstr.", "Neuenhauser Str.", "Eichenhöhe Bf", "Stitzwiese", "Münsterplatz",
+        "Wilhelmswache", "Mathem-Naturw-Gym.",
+    ];
+    for (s, n) in stops.iter().zip(shown) {
+        text += &format!("{s}\t{n}\t{n}\t\t{n}\r\n");
+    }
+    text += "[end]\r\n\r\n";
+    let mut route = |code: &str, terminus: &str, line: &str, list: &[&str]| {
+        text += &format!("[infosystem_trip]\r\n{code}\r\nx\r\n{terminus}\r\n{line}\r\n\r\n[infosystem_busstop_list]\r\n{}\r\n", list.len());
+        for s in list {
+            text += &format!("{s}\r\n");
+        }
+        text += "\r\n";
+    };
+    // (E97's variant through the same stops comes first: picked by its stops alone it won)
+    route("49703", "284", "497", &stops);
+    route("49601", "282", "496", &stops);
+    let back: Vec<&str> = stops.iter().rev().copied().collect();
+    route("49602", "283", "496", &back);
+    route("49701", "284", "497", &["Kronprinzenstr.", "Wilhelmswache", stops[13]]);
+    route("40101", "170", "401", &["Kattberg", "Seltersberg", stops[13]]);
+    let hof = omsi_vehicle::Hof::parse(&omsi_cfg::CfgFile::from_str("Ahlheim 4_neu.hof", &text));
+    assert_eq!((hof.termini.len(), hof.info_trips.len()), (5, 5));
+    // the timetable's own spellings
+    let trip = [
+        "Dommeringsweide", "Kattberg", "Seltersberg", "Van-Dyck-Straße", "Krumme Hornstraße",
+        "Vollmestraße", "Poststr.", "Behrendtstraße", "Neuenhauser Straße", "Eichenhöhe Bf Stg. 2A",
+        "Stitzwiese", "Münsterplatz", "Wilhelmswache", "Mathem.-Naturw.-Gym.",
+    ];
+    let t = ibis_target(&hof, "E96", "Mathem-Naturw-Gym", &trip, Some((0, "Dommeringsweide"))).expect("a target");
+    assert_eq!((t.line, t.suffix, t.route, t.route_index, t.terminus_code), (496, 0, Some(1), Some(1), None));
+    assert_eq!((t.terminus_index, t.stop), (2, 0));
+    // the way back, to its own terminus row
+    let b = ibis_target(&hof, "E96", "Dommeringsweide", &trip.iter().rev().copied().collect::<Vec<_>>(), None).expect("a target");
+    assert_eq!((b.line, b.suffix, b.route, b.route_index, b.terminus_index), (496, 0, Some(2), Some(2), 3));
+    // the night line, whose number does not lead
+    let ne = ibis_target(&hof, "NE1", "Mathem-Naturw-Gym", &["Kattberg", "Seltersberg"], None).expect("a target");
+    assert_eq!((ne.line, ne.suffix, ne.route, ne.route_index, ne.terminus_index), (401, 0, Some(1), Some(4), 1));
+    // a works trip from the depot that no route starts with still has none
+    let works = ibis_target(&hof, "E96", "Mathem-Naturw-Gym", &["Depot", "Kattberg"], None).expect("a target");
+    assert_eq!(works.route, None);
+    // set without typing: the line and the route the announcements follow
+    let mut v = script_test_vehicle(
+        "{frame}\n{end}\n",
+        "IBIS_LinieKurs\nIBIS_Linie_Suffix\nIBIS_TerminusIndex\nIBIS_TerminusCode\nIBIS_RouteIndex\n",
+        "IBIS_terminus_name\n",
+    );
+    set_player_destination_directly(&mut v, Some(&hof), "E96", "Mathem-Naturw-Gym", &trip);
+    assert_eq!((v.var("IBIS_LinieKurs"), v.var("IBIS_Linie_Suffix")), (Some(496.0), Some(0.0)));
+    assert_eq!((v.var("IBIS_RouteIndex"), v.var("IBIS_TerminusCode")), (Some(1.0), Some(282.0)));
+    set_player_destination_directly(&mut v, Some(&hof), "NE1", "Mathem-Naturw-Gym", &["Kattberg", "Seltersberg"]);
+    assert_eq!((v.var("IBIS_LinieKurs"), v.var("IBIS_Linie_Suffix")), (Some(401.0), Some(0.0)));
+    assert_eq!(v.var("IBIS_RouteIndex"), Some(4.0));
+}
+
 mod authored_station;
 mod duty;
 mod extra_suffix;
