@@ -1168,9 +1168,9 @@ fn letter_line_number(line: &str) -> Option<u32> {
 /// Ahlheim's depot file numbers its school lines E96 and E97 as 496 and 497 and its night
 /// line NE1 as 401, none of which the letter rules ([`routes_to`]) know. Found by its number
 /// alone it had no route, and the buses whose announcements follow the route's stop list
-/// (the CW Iveco's, the O530's) said nothing. Of the routes that run the trip, those whose
-/// line ends in the line's own number (496 for E96) come first: E97 may run the same stops
-/// to the same school.
+/// (the CW Iveco's, the O530's) said nothing. Of the routes that run the trip, only those
+/// whose line ends in the line's own number (496 for E96, 12 for SB12): E97 may run the same
+/// stops to the same school.
 pub fn trip_routes(hof: &Hof, line: &str, codes: &[i32], stops: &[&str]) -> Vec<usize> {
     let named = routes_to(hof, line, codes);
     let line = line.trim();
@@ -1194,17 +1194,16 @@ pub fn trip_routes(hof: &Hof, line: &str, codes: &[i32], stops: &[&str]) -> Vec<
         .parse::<u32>()
         .ok()
         .filter(|n| *n < 100);
-    if let Some(n) = number {
-        let own: Vec<usize> = following
-            .iter()
-            .copied()
+    // (and only those: another line's route through the same stops would put its number
+    // on the displays - Ahlheim's staff shuttles E13 and E19 have no route of their own)
+    match number {
+        Some(n) => following
+            .into_iter()
             .filter(|&i| trip_line_number(&hof.info_trips[i]).is_some_and(|l| l % 100 == n))
-            .collect();
-        if !own.is_empty() {
-            return own;
-        }
+            .collect(),
+        None if line.chars().any(|c| c.is_ascii_digit()) => Vec::new(),
+        None => following,
     }
-    following
 }
 
 /// Whether route `r` of the depot file runs the trip through `stops`: its list begins at
