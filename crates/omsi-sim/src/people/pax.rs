@@ -944,6 +944,23 @@ impl Cabin {
         open: Option<&[bool]>,
         extra: Option<&[f32]>,
     ) -> Option<usize> {
+        // The queues only share the people out among the open entries: whether the one they
+        // make for is a shut button door (Omsi.exe's rule, above) is decided by the distance
+        // alone, so a long queue at an open door sends nobody to a shut one.
+        if let (Some(_), Some(o), Some(f)) = (extra, open, flags) {
+            let n = list.len();
+            let shut_button = |k: usize| !o[k] && f[k].1;
+            if o.len() >= n && f.len() >= n && o[..n].iter().any(|&b| b) && (0..n).any(shut_button) {
+                let plain = self.nearest_with_extra(p, list, avoid, level, flags, open, None);
+                let shut = |pt: usize| list.iter().position(|q| *q == Some(pt)).is_some_and(|k| !o[k]);
+                if plain.is_none_or(shut) {
+                    return plain;
+                }
+                // (the shut doors' buttons taken away: only the open entries left)
+                let open_only: Vec<(bool, bool)> = (0..list.len()).map(|k| (f[k].0, f[k].1 && o[k])).collect();
+                return self.nearest_with_extra(p, list, avoid, level, Some(&open_only), open, extra);
+            }
+        }
         let pts = &self.graph.points;
         let mut best = 1e12f32;
         let mut found: Option<usize> = None;
