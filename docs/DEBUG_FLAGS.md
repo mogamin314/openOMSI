@@ -316,6 +316,7 @@ frame by frame.
 | `OMSI_GROUND_GAP` | text | Offscreen CSV (or -): how far every drawn tyre stands over or sinks into the ground. |
 | `OMSI_GROUND_GAP_RADIUS` | number; default `150` | With `OMSI_GROUND_GAP`: the radius in metres. |
 | `OMSI_LAN_TRACE` | text | LAN CSV file: where the host's people are drawn. |
+| `OMSI_POPULATION_STATS` | text | CSV file: a line every population step (2 s) - the cars around the player, standing, bunched in one 100 m square, how many came and went, and the time taken. |
 | `OMSI_SUSP_TRACE` | text | Offscreen CSV: body height and each wheel's travel and load every frame. |
 | `OMSI_SUSP_TRACE_WINDOW` | text | Window CSV: each wheel's travel every frame. |
 | `OMSI_TRACE_AI` | text | CSV: every AI car's pose, steering and speed every frame. |
@@ -591,7 +592,9 @@ comparing the two.
 | `OMSI_NO_ANIMPARENT` | flag | Every mesh animated on its own, without [animparent] (A/B). |
 | `OMSI_NO_ATTACH_FALLBACK` | flag | Drop attachments that have no fallback instead of placing them (A/B). |
 | `OMSI_NO_BEND_CACHE` | flag | AI cars look for the bends ahead anew every step (A/B). |
+| `OMSI_NO_FAREMASTER_TYPING` | flag | The duty is not typed on a Faremaster ticket machine (MB O530 Facelift): its IBIS is written directly, as before, and the Faremaster then announces no stops. |
 | `OMSI_NO_INTERP` | flag | The old way without interpolation, for comparing. |
+| `OMSI_NO_ROAD_CAPACITY` | flag | Random cars as before: as many as the lanes near the player ask for, also where a queue stands (no cap per lane-km). |
 | `OMSI_NO_SPLINE_HOLES` | flag | Keep the unfitted terrain mesh beneath aligned splines. |
 | `OMSI_NO_SURF` | flag | Every road as smooth as before (no surface texture) (A/B). |
 | `OMSI_NO_WHEEL_SLIP` | flag | Every wheel grips, as before wheels turned on their own (A/B). |
