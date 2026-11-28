@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(from_parts, compiled, "the part list must assemble ENHANCED");
         assert_eq!(
             (from_parts.len(), fnv1a(&from_parts)),
-            (156119, 5263013912970415872)
+            (156611, 7688603199273539708)
         );
     }
 
@@ -381,6 +381,8 @@ mod tests {
     /// and the traced sample read once for FXC, the road glare in its own uniform lane,
     /// and the detail grain's octaves left out where faded, and the instance's parameters
     /// handed to the fragments flat (#1488), no lamp glint on a face seen from behind, no sun glint on a face seen from behind (#3359), and an unswitched night map's gain capped (#3362),
+    /// the sky kept off a slot whose ambient colour is black (an `.x` slot without a texture),
+    /// a blended surface covering the reflections under it by its coverage (aux.b the weight),
     /// depth caps limited to separated target-plane sides; the panes' condensation laid
     /// in the bus's tilted frame (#3958),
     /// and the rain and the snow on the panes shared with the classic pictures, the cabin's
@@ -412,7 +414,7 @@ mod tests {
         assert_eq!((scene.len(), fnv1a(&scene)), (178917, 6066838505906297517));
         assert_eq!(
             (enhanced.len(), fnv1a(&enhanced)),
-            (156119, 5263013912970415872)
+            (156611, 7688603199273539708)
         );
     }
 }
