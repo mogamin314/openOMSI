@@ -1088,6 +1088,10 @@ fn a_lettered_line_the_depot_numbers_otherwise_takes_the_route_that_runs_its_sto
     // a works trip from the depot that no route starts with still has none
     let works = ibis_target(&hof, "E96", "Mathem-Naturw-Gym", &["Depot", "Kattberg"], None).expect("a target");
     assert_eq!(works.route, None);
+    // nor does a lettered line of no route of its own take another's through its stops
+    // (a staff shuttle E13 would have typed E96's 496)
+    let other = ibis_target(&hof, "E13", "Mathem-Naturw-Gym", &trip, None).expect("a target");
+    assert_eq!((other.route, other.terminus_code), (None, Some(170)));
     // set without typing: the line and the route the announcements follow
     let mut v = script_test_vehicle(
         "{frame}\n{end}\n",
