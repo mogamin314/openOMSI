@@ -1163,20 +1163,48 @@ fn letter_line_number(line: &str) -> Option<u32> {
 /// by line alone it had no route, and the IBIS got no line and only the destination.
 /// A trip without stops (a flight) or one no route starts with (a works trip from the
 /// depot) still has none.
+///
+/// A line with a letter and a number that no route code names is found the same way:
+/// Ahlheim's depot file numbers its school lines E96 and E97 as 496 and 497 and its night
+/// line NE1 as 401, none of which the letter rules ([`routes_to`]) know. Found by its number
+/// alone it had no route, and the buses whose announcements follow the route's stop list
+/// (the CW Iveco's, the O530's) said nothing. Of the routes that run the trip, those whose
+/// line ends in the line's own number (496 for E96) come first: E97 may run the same stops
+/// to the same school.
 pub fn trip_routes(hof: &Hof, line: &str, codes: &[i32], stops: &[&str]) -> Vec<usize> {
     let named = routes_to(hof, line, codes);
     let line = line.trim();
-    if !named.is_empty() || line.is_empty() || line.chars().any(|c| c.is_ascii_digit()) {
+    let lettered = line.chars().any(|c| c.is_ascii_alphabetic());
+    if !named.is_empty() || line.is_empty() || (line.chars().any(|c| c.is_ascii_digit()) && !lettered) {
         return named;
     }
-    hof.info_trips
+    let following: Vec<usize> = hof
+        .info_trips
         .iter()
         .enumerate()
         .filter(|(i, t)| {
             codes.contains(&omsi_cfg::parse_i32(&t.route)) && route_follows_trip(hof, *i, stops)
         })
         .map(|(i, _)| i)
-        .collect()
+        .collect();
+    let number = line
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n < 100);
+    if let Some(n) = number {
+        let own: Vec<usize> = following
+            .iter()
+            .copied()
+            .filter(|&i| trip_line_number(&hof.info_trips[i]).is_some_and(|l| l % 100 == n))
+            .collect();
+        if !own.is_empty() {
+            return own;
+        }
+    }
+    following
 }
 
 /// Whether route `r` of the depot file runs the trip through `stops`: its list begins at
