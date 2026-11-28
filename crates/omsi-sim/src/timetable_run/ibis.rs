@@ -285,11 +285,6 @@ pub fn ibis_target_for(
     // ibis.rs) - dropped here it left every lettered line's suffix untyped, so a bus that
     // reads it (a destination matrix testing `IBIS_Linie_Suffix` against its own reserved
     // codes, say) found 0 instead and could take the wrong branch.
-    let suffix = match codes.line.unwrap_or(0) % 100 {
-        0 if extra_suffixes => line_suffix_from_text(line) + extra_letter_suffix(line).unwrap_or(0),
-        0 => line_suffix_from_text(line),
-        suffix => suffix,
-    };
     let route_index = codes
         .route
         .and_then(|r| {
@@ -298,6 +293,13 @@ pub fn ibis_target_for(
                 .position(|t| omsi_cfg::parse_f32(&t.code) == (line_number * 100 + r) as f32)
         })
         .map(|i| i as i32);
+    // (a line the depot file numbers otherwise has its letter in the number: E96 is 496)
+    let suffix = match codes.line.unwrap_or(0) % 100 {
+        _ if route_index.is_some_and(|r| numbered_otherwise(hof, line, r as usize)) => 0,
+        0 if extra_suffixes => line_suffix_from_text(line) + extra_letter_suffix(line).unwrap_or(0),
+        0 => line_suffix_from_text(line),
+        suffix => suffix,
+    };
     // the IBIS counts the stops of its own route list, which need not be the timetable's
     // (Grundorf's timetable has two Bauernhof stations, the route one): the stop of that
     // name nearest the timetable's place in the trip - at the trip's first stop as well,
@@ -517,7 +519,23 @@ pub(crate) fn route_line_code(hof: &omsi_vehicle::Hof, line: &str, route: usize)
     {
         return code.map(|c| c / 100 * 100);
     }
+    if numbered_otherwise(hof, line, route) {
+        return code.map(|c| c / 100 * 100);
+    }
     line_code_from_text(line, code)
+}
+
+/// Whether route `route` is one of a lettered line that the depot file numbers otherwise,
+/// found by the trip's stops (`trip_routes`; Ahlheim's E96 is line 496, its NE1 401): its
+/// line is typed as it is, the number standing for the letter, and without the letter's
+/// suffix - with it a stock matrix drew "E496", and NE1's route digits (40101) came out as
+/// a suffix. A line the letter rules find by its number (X10 as 510 or 010xx) keeps it.
+pub(crate) fn numbered_otherwise(hof: &omsi_vehicle::Hof, line: &str, route: usize) -> bool {
+    let text = line.trim();
+    let Some(trip) = hof.info_trips.get(route) else { return false };
+    text.chars().any(|c| c.is_ascii_alphabetic())
+        && text.chars().any(|c| c.is_ascii_digit())
+        && !omsi_vehicle::hof::routes_to(hof, text, &[omsi_cfg::parse_i32(&trip.route)]).contains(&route)
 }
 
 /// The line's number: its leading digits, or the digits after a prefix letter ("X10" → 10).
@@ -759,8 +777,9 @@ fn set_destination_at_display(
     let line_suffix = (line_code % 100) as f32;
     // a lettered line's number and a line without digits' ("E", "TML") are the depot
     // file's route code's: its digits gave none, and the IBIS showed line 0
+    // (and a line whose number does not lead, "NE1", which gave 0 as well)
     let digitless = !line.trim().is_empty() && !line.chars().any(|c| c.is_ascii_digit());
-    let line_num = if line_prefix(line).is_some() || digitless {
+    let line_num = if line_prefix(line).is_some() || digitless || line_number_digits(line).is_empty() {
         (line_code / 100) as f32
     } else {
         line_num
