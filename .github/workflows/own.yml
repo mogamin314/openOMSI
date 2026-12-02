@@ -1,0 +1,68 @@
+# The fork's own CI (mogamin314/openOMSI, never upstreamed): the workspace tests and the
+# four Windows programs of a pushed local/play, rebase or claude branch. The local PC has too
+# little memory for a workspace test build. Upstream's own workflows are switched off in
+# the fork.
+name: Own
+
+on:
+  push:
+    branches: ['local/**', 'rebase/**', 'claude/**']
+  workflow_dispatch:
+
+concurrency:
+  group: own-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-tests:
+    if: github.repository_owner == 'mogamin314'
+    timeout-minutes: 150
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tests
+      - name: Workspace tests
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: cargo test --locked --workspace --no-fail-fast
+
+  windows-build:
+    if: github.repository_owner == 'mogamin314'
+    timeout-minutes: 150
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build
+          workspaces: |
+            . -> target
+            launcher/src-tauri -> target
+      # (the version a local build stamps: one more than upstream's last release of VERSION's
+      # MAJOR.MINOR - the fork's shallow checkout has no tags, and 0.3.0 had the launcher
+      # offer the last release as an update over these programs)
+      - name: Version
+        shell: bash
+        run: |
+          base=$(tr -d '[:space:]' < VERSION)
+          n=$(git ls-remote --tags https://github.com/openOMSI-org/openOMSI.git "refs/tags/v$base.*" | sed -nE "s#.*refs/tags/v${base//./\\.}\.([0-9]+)\$#\1#p" | sort -n | tail -1)
+          echo "OPENOMSI_VERSION=$base.$(( ${n:--1} + 1 ))" >> "$GITHUB_ENV"
+          echo "version $base.$(( ${n:--1} + 1 ))"
+      - name: Build
+        shell: cmd
+        run: scripts\build-windows.cmd x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: exes-${{ github.sha }}
+          retention-days: 14
+          path: |
+            dist/windows/openomsi.exe
+            dist/windows/openomsi-launcher.exe
+            dist/windows/omsi-plugin-host32.exe
+            dist/windows/openomsi-launcher-app.exe
