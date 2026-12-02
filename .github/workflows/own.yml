@@ -44,6 +44,16 @@ jobs:
           workspaces: |
             . -> target
             launcher/src-tauri -> target
+      # (the version a local build stamps: one more than upstream's last release of VERSION's
+      # MAJOR.MINOR - the fork's shallow checkout has no tags, and 0.3.0 had the launcher
+      # offer the last release as an update over these programs)
+      - name: Version
+        shell: bash
+        run: |
+          base=$(tr -d '[:space:]' < VERSION)
+          n=$(git ls-remote --tags https://github.com/openOMSI-org/openOMSI.git "refs/tags/v$base.*" | sed -nE "s#.*refs/tags/v${base//./\\.}\.([0-9]+)\$#\1#p" | sort -n | tail -1)
+          echo "OPENOMSI_VERSION=$base.$(( ${n:--1} + 1 ))" >> "$GITHUB_ENV"
+          echo "version $base.$(( ${n:--1} + 1 ))"
       - name: Build
         shell: cmd
         run: scripts\build-windows.cmd x86_64-pc-windows-msvc
