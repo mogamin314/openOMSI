@@ -637,7 +637,7 @@ pub(crate) mod tests {
         sim.times = vec![vec![times(3)], vec![times(2)]];
         let sundays = (1 << 6) | 256 | 512;
         let d = |trip: usize, line: &str| Departure {
-            time: 41_400.0, trip, profile: 0, line: line.into(), ai_group: "depot".into(), tour: "01".into(), mask: sundays, spawned: false, yesterday: false,
+            time: 41_400.0, trip, profile: 0, line: line.into(), ai_group: "depot".into(), tour: "01".into(), mask: sundays, spawned: false, one_off: false, yesterday: false,
         };
         sim.departures = vec![d(0, "66"), d(1, "67")];
         let now = sim.day_base + 41_760.0;
