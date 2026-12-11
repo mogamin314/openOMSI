@@ -148,19 +148,58 @@ fn shortest_loop(net: &Network, start: usize) -> Option<Vec<usize>> {
 /// Mark the ring lanes among the lanes from index `first` on (`Lane::ring`); returns how
 /// many rings were found.
 pub fn find_rings(net: &mut Network, first: usize) -> usize {
+    // The loops are looked for side by side: a search reads the lanes' geometry and links
+    // only, never which lanes are rings yet, so each start's loop is the one the start would
+    // find in turn. What is marked then goes in the order of the starts as before (a start a
+    // ring found before it already took is passed over). The searches of a junction
+    // object of a bus station took up to 46 ms of the frame one after another.
+    use rayon::prelude::*;
+    let starts: Vec<usize> = (first..net.lanes.len())
+        .filter(|&start| ring_start(net, start))
+        .collect();
+    let shared: &Network = net;
+    let loops: Vec<(usize, Vec<usize>)> = starts
+        .par_iter()
+        .filter_map(|&start| {
+            let cycle = shortest_loop(shared, start)?;
+            is_ring(shared, &cycle).then_some((start, cycle))
+        })
+        .collect();
     let mut found = 0;
-    for start in first..net.lanes.len() {
-        let lane = &net.lanes[start];
-        if lane.ring
-            || lane.kind != LaneKind::Street
-            || lane.length() > RING_MAX
-            || lane.next.is_empty()
-        {
+    for (start, cycle) in loops {
+        if net.lanes[start].ring {
             continue;
         }
-        // (a lane that turns the wrong way already is on no ring)
-        let t = lane_turn(net, start);
-        if (net.left_hand && t < -45.0) || (!net.left_hand && t > 45.0) {
+        if cycle.iter().all(|&l| net.lanes[l].ring) {
+            continue;
+        }
+        for &l in &cycle {
+            net.lanes[l].ring = true;
+        }
+        found += 1;
+    }
+    found
+}
+
+/// Lane `start` may begin a ring: a street lane short enough, leading on, that does not turn
+/// the wrong way already (whether it is marked a ring already is asked when it is its turn).
+fn ring_start(net: &Network, start: usize) -> bool {
+    let lane = &net.lanes[start];
+    if lane.kind != LaneKind::Street || lane.length() > RING_MAX || lane.next.is_empty() {
+        return false;
+    }
+    // (a lane that turns the wrong way already is on no ring)
+    let t = lane_turn(net, start);
+    !((net.left_hand && t < -45.0) || (!net.left_hand && t > 45.0))
+}
+
+/// `find_rings` one start after another, as it was: the reference the side by side search
+/// is held to.
+#[cfg(test)]
+pub(crate) fn find_rings_in_turn(net: &mut Network, first: usize) -> usize {
+    let mut found = 0;
+    for start in first..net.lanes.len() {
+        if net.lanes[start].ring || !ring_start(net, start) {
             continue;
         }
         let Some(cycle) = shortest_loop(net, start) else {
@@ -373,5 +412,62 @@ mod tests {
             net.lanes.len(),
             "every lane of the grid is on a loop"
         );
+    }
+}
+
+#[cfg(test)]
+mod side_by_side_tests {
+    use super::*;
+    use crate::traffic::{Lane, LaneBuilder};
+    use glam::DVec3;
+
+    /// Roundabouts of radius 15 m (anticlockwise, quarters from the north point round)
+    /// around `centres`, two of them sharing a quarter's road, and the streets between.
+    fn rings_and_streets(centres: &[(f64, f64)]) -> Network {
+        let r: f64 = 15.0;
+        let mut lanes: Vec<Lane> = Vec::new();
+        for &(cx, cy) in centres {
+            for k in 0..4 {
+                let a = -(k as f64) * 90.0;
+                let p = DVec3::new(cx + r * a.to_radians().sin(), cy + r * a.to_radians().cos(), 0.0);
+                lanes.push(LaneBuilder::arc(p, a - 90.0, r * std::f64::consts::FRAC_PI_2, -r, 0.0, LaneKind::Street, 3.0));
+            }
+            // a way out at the east point and back in at the north: a loop that is no ring
+            let east = DVec3::new(cx + r, cy, 0.0);
+            lanes.push(LaneBuilder::polyline(vec![east, east + DVec3::new(30.0, 0.0, 0.0), DVec3::new(cx, cy + r + 30.0, 0.0), DVec3::new(cx, cy + r, 0.0)], LaneKind::Street, 3.0));
+        }
+        let mut net = Network { lanes, ..Default::default() };
+        net.link(1.5);
+        // (linking looks for the rings already: found again here, side by side and in turn)
+        unmark(&mut net, 0);
+        net
+    }
+
+    fn unmark(net: &mut Network, first: usize) {
+        for l in &mut net.lanes[first..] {
+            l.ring = false;
+        }
+    }
+
+    #[test]
+    fn the_rings_found_side_by_side_are_those_found_in_turn() {
+        let centres = [(0.0, 0.0), (100.0, 0.0), (0.0, 30.0), (300.0, 300.0)];
+        let mut side = rings_and_streets(&centres);
+        let mut turn = rings_and_streets(&centres);
+        let found = find_rings(&mut side, 0);
+        assert_eq!(found, find_rings_in_turn(&mut turn, 0));
+        assert!(found >= 3, "{found} rings");
+        let flags = |n: &Network| n.lanes.iter().map(|l| l.ring).collect::<Vec<_>>();
+        assert_eq!(flags(&side), flags(&turn));
+        // grown: the rings of the lanes added later
+        let first = side.lanes.len();
+        for n in [&mut side, &mut turn] {
+            let more = rings_and_streets(&[(600.0, 0.0), (700.0, 0.0)]).lanes;
+            n.lanes.extend(more);
+            n.link(1.5);
+            unmark(n, first);
+        }
+        assert_eq!(find_rings(&mut side, first), find_rings_in_turn(&mut turn, first));
+        assert_eq!(flags(&side), flags(&turn));
     }
 }

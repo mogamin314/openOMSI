@@ -329,8 +329,16 @@ impl Network {
         }
         let mut n = 0;
         for (key, lanes) in &by_object {
+            // (a pair whose lanes keep further apart than `MEET_DIST` nowhere meets: its ends
+            // are no joint, its lines do not cross and do not pass close. A junction object
+            // of a bus station brings hundreds of lanes, tens of thousands of pairs, and the
+            // grown network was found its meeting places on the frame: up to 30 ms)
+            let boxes: Vec<[f64; 4]> = lanes.iter().map(|&i| flat_box(&self.lanes[i])).collect();
             for (x, &i) in lanes.iter().enumerate() {
-                for &j in &lanes[x + 1..] {
+                for (y, &j) in lanes.iter().enumerate().skip(x + 1) {
+                    if apart(&boxes[x], &boxes[y], MEET_DIST) {
+                        continue;
+                    }
                     let (a, b) = (&self.lanes[i], &self.lanes[j]);
                     let same_path = a.key.map(|k| k.path) == b.key.map(|k| k.path);
                     if same_path || (a.kind == LaneKind::Rail && b.kind == LaneKind::Rail) {
@@ -393,11 +401,18 @@ impl Network {
                 }
             }
             if let Some(walks) = walks_by_object.get(key) {
-                for &i in lanes
+                let walk_boxes: Vec<[f64; 4]> =
+                    walks.iter().map(|&w| flat_box(&self.lanes[w])).collect();
+                for (x, &i) in lanes
                     .iter()
-                    .filter(|&&i| self.lanes[i].kind == LaneKind::Street)
+                    .enumerate()
+                    .filter(|&(_, &i)| self.lanes[i].kind == LaneKind::Street)
                 {
-                    for &w in walks {
+                    for (y, &w) in walks.iter().enumerate() {
+                        // (lines whose boxes do not touch cannot cross)
+                        if apart(&boxes[x], &walk_boxes[y], 0.0) {
+                            continue;
+                        }
                         if let Some((sa, sw)) = polyline_crossing(&self.lanes[i], &self.lanes[w]) {
                             self.walks[i].push((w, sa, sw));
                         }
@@ -990,5 +1005,102 @@ impl Network {
             }
         }
         None
+    }
+}
+
+/// The lane's extent on the ground: x0, y0, x1, y1 (everything, for a lane without points,
+/// so that it is never left out by `apart`).
+fn flat_box(l: &Lane) -> [f64; 4] {
+    if l.points.is_empty() {
+        return [f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY];
+    }
+    l.points.iter().fold(
+        [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+        |b, p| [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)],
+    )
+}
+
+/// Two ground extents further apart than `gap` (m) on either axis: no point of the one is
+/// within `gap` of the other.
+fn apart(a: &[f64; 4], b: &[f64; 4], gap: f64) -> bool {
+    a[0] > b[2] + gap || b[0] > a[2] + gap || a[1] > b[3] + gap || b[1] > a[3] + gap
+}
+
+#[cfg(test)]
+mod meeting_search_tests {
+    use super::*;
+
+    /// A few hundred lanes of a junction object, the same every run.
+    fn scattered(n: usize, seed: u64) -> Vec<Lane> {
+        let mut s = seed;
+        let mut next = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((s >> 33) as f64) / ((1u64 << 31) as f64)
+        };
+        (0..n)
+            .map(|k| {
+                let mut p = DVec3::new(next() * 80.0, next() * 80.0, next());
+                let mut points = vec![p];
+                for _ in 0..2 + (k % 4) {
+                    p += DVec3::new(next() * 16.0 - 8.0, next() * 16.0 - 8.0, 0.0);
+                    points.push(p);
+                }
+                let mut lane = LaneBuilder::polyline(points, LaneKind::Street, 3.0);
+                lane.source = 2;
+                lane.key = Some(LaneKey { tile: (0, 0), id: 1, path: k as u16 });
+                lane
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lanes_whose_extents_keep_apart_never_meet() {
+        let lanes = scattered(300, 7);
+        let boxes: Vec<[f64; 4]> = lanes.iter().map(flat_box).collect();
+        let (mut skipped, mut met) = (0, 0);
+        for i in 0..lanes.len() {
+            for j in i + 1..lanes.len() {
+                let (a, b) = (&lanes[i], &lanes[j]);
+                let meets = (a.end() - b.end()).truncate().length() < MEET_DIST
+                    || polyline_crossing(a, b).is_some()
+                    || near_pass(a, b).is_some();
+                if apart(&boxes[i], &boxes[j], MEET_DIST) {
+                    skipped += 1;
+                    assert!(!meets, "lanes {i} and {j} meet though their extents keep apart");
+                } else if meets {
+                    met += 1;
+                }
+                if apart(&boxes[i], &boxes[j], 0.0) {
+                    assert!(polyline_crossing(a, b).is_none());
+                }
+            }
+        }
+        // (the case is not empty either way)
+        assert!(skipped > 1000 && met > 100, "{skipped} skipped, {met} met");
+    }
+
+    #[test]
+    fn the_meeting_places_are_those_of_every_pair_looked_at() {
+        // the search with the extents against one that looks at every pair (`apart` never)
+        let mut net = Network { lanes: scattered(200, 11), ..Default::default() };
+        net.link(1.5);
+        net.conflicts = vec![Vec::new(); net.lanes.len()];
+        net.crossings = vec![Vec::new(); net.lanes.len()];
+        net.walks = vec![Vec::new(); net.lanes.len()];
+        net.conflicts_from(0);
+        let mut pairs = 0;
+        for i in 0..net.lanes.len() {
+            for j in i + 1..net.lanes.len() {
+                let (a, b) = (&net.lanes[i], &net.lanes[j]);
+                let ends = (a.end() - b.end()).truncate().length();
+                let joint = ends < 1.5
+                    || (ends < MEET_DIST && a.next.iter().any(|n| b.next.contains(n)));
+                let merge = joint && (a.start() - b.start()).truncate().length() > 3.0;
+                let place = merge || polyline_crossing(a, b).or_else(|| near_pass(a, b)).is_some();
+                assert_eq!(place, net.conflicts[i].contains(&j), "lanes {i} and {j}");
+                pairs += place as usize;
+            }
+        }
+        assert!(pairs > 50, "{pairs} meeting places");
     }
 }
