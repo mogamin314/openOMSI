@@ -104,6 +104,39 @@ fn lamps_on(ty: &VehicleType, var: impl Fn(&str) -> Option<f32>, out: &mut Vec<b
     }
 }
 
+/// The bytes of text texture pictures the cars in view send to the GPU in one frame, all
+/// cars together. An articulated bus's displays are dozens of pictures that change at once
+/// (each stop on every screen): 66 of them, 8 MB, went up in one frame and held it 15-20 ms.
+/// What is left waits for the next frame: a sign a few frames late does not show.
+const TEXT_UPLOAD_BUDGET: usize = 1 << 20;
+
+/// Move the pictures of `textures` (of part `part`, 0 the body) that are waiting to go up
+/// into `out`, while `budget` lasts: at least one a frame, however large, so that none
+/// waits for good; the rest stay pending for the frames after.
+fn take_text_uploads(
+    textures: &mut [crate::texttex::TextTextureState],
+    part: u32,
+    budget: &mut usize,
+    out: &mut Vec<(u32, usize, u32, u32, Vec<u8>)>,
+) {
+    for (i, tt) in textures.iter_mut().enumerate() {
+        if *budget == 0 {
+            return;
+        }
+        let Some(img) = tt.pending.take() else {
+            continue;
+        };
+        *budget = budget.saturating_sub(img.len().max(1));
+        out.push((
+            part,
+            i,
+            tt.def.width.max(1) as u32,
+            tt.def.height.max(1) as u32,
+            img,
+        ));
+    }
+}
+
 /// The meshes of `ty` drawn as bellows (`[smoothskin]` with geometry).
 fn skin_meshes(ty: &VehicleType) -> impl Iterator<Item = usize> + '_ {
     (0..ty.meshes.len())
@@ -147,6 +180,7 @@ impl crate::ai_traffic::TrafficSim {
         // (a far car's displays go up every half second, a slice of the cars per frame)
         let tick = (self.time as f64 * 2.0) as u64;
         let mut budget = limits.upload_budget;
+        let mut text_budget = TEXT_UPLOAD_BUDGET;
         let camera = self.camera;
         for (c, frame) in self.cars.iter_mut().zip(out.cars.iter_mut()) {
             debug_assert_eq!(c.id, frame.id);
@@ -168,18 +202,8 @@ impl crate::ai_traffic::TrafficSim {
             v.update_html_textures();
             let mut lamps = vec![lamps_on(&v.ty, |n| v.var(n), &mut out.lamps)];
             let mut text_uploads = Vec::new();
-            for i in v.update_text_textures() {
-                let tt = &mut v.text_textures[i];
-                if let Some(img) = tt.pending.take() {
-                    text_uploads.push((
-                        0,
-                        i,
-                        tt.def.width.max(1) as u32,
-                        tt.def.height.max(1) as u32,
-                        img,
-                    ));
-                }
-            }
+            v.update_text_textures();
+            take_text_uploads(&mut v.text_textures, 0, &mut text_budget, &mut text_uploads);
             let mut script_uploads = Vec::new();
             let scripted = v.ty.model.script_textures.len();
             for (i, st) in v.host.script_textures.iter_mut().enumerate() {
@@ -221,18 +245,13 @@ impl crate::ai_traffic::TrafficSim {
             let mut trailers = std::mem::take(&mut v.trailers);
             for (k, part) in trailers.iter_mut().enumerate() {
                 lamps.push(lamps_on(&part.ty, |n| v.var(n), &mut out.lamps));
-                for i in part.update_text_textures(v) {
-                    let tt = &mut part.text_textures[i];
-                    if let Some(img) = tt.pending.take() {
-                        text_uploads.push((
-                            k as u32 + 1,
-                            i,
-                            tt.def.width.max(1) as u32,
-                            tt.def.height.max(1) as u32,
-                            img,
-                        ));
-                    }
-                }
+                part.update_text_textures(v);
+                take_text_uploads(
+                    &mut part.text_textures,
+                    k as u32 + 1,
+                    &mut text_budget,
+                    &mut text_uploads,
+                );
             }
             v.trailers = trailers;
             // the bellows, near enough for their fold to show, whose bones moved
@@ -309,5 +328,88 @@ impl crate::ai_traffic::TrafficSim {
             let ids: hashbrown::HashSet<u64> = self.cars.iter().map(|c| c.id).collect();
             tracker.cars.retain(|id, _| ids.contains(id));
         }
+    }
+}
+
+#[cfg(test)]
+mod text_upload_tests {
+    use super::*;
+    use crate::texttex::TextTextureState;
+
+    /// `n` text textures of 64x32, each with a new picture waiting.
+    fn waiting(n: usize) -> Vec<TextTextureState> {
+        (0..n)
+            .map(|_| {
+                let mut t = TextTextureState::new(
+                    omsi_model::TextTexture {
+                        width: 64,
+                        height: 32,
+                        ..Default::default()
+                    },
+                    None,
+                );
+                t.pending = Some(vec![7; 64 * 32 * 4]);
+                t
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_frame_sends_the_pictures_its_budget_holds_and_the_rest_wait() {
+        let mut body = waiting(10);
+        let mut budget = 3 * 64 * 32 * 4;
+        let mut out = Vec::new();
+        take_text_uploads(&mut body, 0, &mut budget, &mut out);
+        assert_eq!(out.iter().map(|u| u.1).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(budget, 0);
+        assert!(out.iter().all(|u| u.0 == 0 && u.2 == 64 && u.3 == 32));
+        assert_eq!(body.iter().filter(|t| t.pending.is_some()).count(), 7);
+    }
+
+    #[test]
+    fn every_waiting_picture_goes_up_in_the_frames_after() {
+        let mut body = waiting(5);
+        let mut trailer = waiting(4);
+        let mut sent = Vec::new();
+        for _ in 0..20 {
+            let mut budget = 2 * 64 * 32 * 4;
+            let mut out = Vec::new();
+            take_text_uploads(&mut body, 0, &mut budget, &mut out);
+            take_text_uploads(&mut trailer, 1, &mut budget, &mut out);
+            assert!(out.len() <= 2);
+            sent.extend(out.into_iter().map(|u| (u.0, u.1)));
+        }
+        sent.sort();
+        let want: Vec<(u32, usize)> = (0..5)
+            .map(|i| (0, i))
+            .chain((0..4).map(|i| (1, i)))
+            .collect();
+        assert_eq!(sent, want);
+    }
+
+    #[test]
+    fn a_picture_larger_than_the_budget_still_goes_up_alone() {
+        let mut body = waiting(2);
+        let mut budget = 100;
+        let mut out = Vec::new();
+        take_text_uploads(&mut body, 0, &mut budget, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(body[1].pending.is_some());
+    }
+
+    #[test]
+    fn a_newer_picture_replaces_one_still_waiting() {
+        let mut body = waiting(2);
+        body[1].pending = Some(vec![9; 64 * 32 * 4]);
+        let mut budget = 1;
+        let mut out = Vec::new();
+        take_text_uploads(&mut body, 0, &mut budget, &mut out);
+        assert_eq!(out.len(), 1);
+        body[1].pending = Some(vec![3; 64 * 32 * 4]);
+        let mut budget = 1;
+        let mut out = Vec::new();
+        take_text_uploads(&mut body, 0, &mut budget, &mut out);
+        assert_eq!(out[0].1, 1);
+        assert_eq!(out[0].4[0], 3);
     }
 }
