@@ -9,8 +9,8 @@ use omsi_sim::{Daylight, VehicleInstance};
 
 mod vehicle;
 
-pub(crate) use vehicle::CookieFades;
 pub use vehicle::vehicle_lights;
+pub(crate) use vehicle::CookieFades;
 use vehicle::{cars_with_beams, push_classic_spot, push_enhanced_spot};
 
 /// How near the eye must be to a lamp before its glare is kept outside the authored
@@ -945,9 +945,66 @@ pub fn star_texture_id() -> u16 {
     stock_texture_id("light_effect1.bmp", &STAR_ID)
 }
 
+type DecodedCorona = std::sync::Arc<Result<omsi_texture::Image, String>>;
+
+/// The corona pictures decoded by a worker (see `upload_corona_textures`), by number; None
+/// while one is being decoded. Kept: a second renderer is handed them all again.
+static DECODED_CORONAS: std::sync::Mutex<
+    Option<std::collections::HashMap<u16, Option<DecodedCorona>>>,
+> = std::sync::Mutex::new(None);
+
+fn decode_corona(
+    source: &CoronaSource,
+) -> (std::path::PathBuf, Result<omsi_texture::Image, String>) {
+    match source {
+        CoronaSource::File(path) => (
+            path.clone(),
+            omsi_texture::decode_file(path).map_err(|e| e.to_string()),
+        ),
+        CoronaSource::Memory { path, bytes } => (
+            path.clone(),
+            omsi_texture::decode_bytes(bytes, path).map_err(|e| e.to_string()),
+        ),
+    }
+}
+
+/// Picture `id`, decoded; None while a worker decodes it (asked for here the first time).
+fn decoded_corona(id: u16, source: &CoronaSource) -> Option<DecodedCorona> {
+    let mut g = DECODED_CORONAS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(Default::default);
+    if let Some(slot) = map.get(&id) {
+        return slot.clone();
+    }
+    map.insert(id, None);
+    let source = source.clone();
+    rayon::spawn(move || {
+        let (path, decoded) = decode_corona(&source);
+        if let Err(e) = &decoded {
+            log::warn!("corona picture {}: {e}", path.display());
+        }
+        let mut g = DECODED_CORONAS.lock().unwrap_or_else(|e| e.into_inner());
+        g.get_or_insert_with(Default::default)
+            .insert(id, Some(std::sync::Arc::new(decoded)));
+    });
+    None
+}
+
 /// Upload the pictures this renderer has not been handed yet (those asked for since the
-/// last frame; all of them for a new renderer).
+/// last frame; all of them for a new renderer). They are decoded by a worker and handed
+/// over in the order they were numbered as they come: decoded on the main thread, the
+/// pictures of the lamps coming into view held a frame 19-60 ms with the files not in the
+/// system's cache. A light whose picture is not there yet shines with the standard glow.
 pub fn upload_corona_textures(renderer: &mut omsi_render::Renderer) {
+    upload_corona_pictures(renderer, false);
+}
+
+/// [`upload_corona_textures`] decoding on the spot, for a picture that must be there in the
+/// next frame drawn (offscreen shots).
+pub fn upload_corona_textures_now(renderer: &mut omsi_render::Renderer) {
+    upload_corona_pictures(renderer, true);
+}
+
+fn upload_corona_pictures(renderer: &mut omsi_render::Renderer, now: bool) {
     let (taken, cookies_taken) = renderer.pictures_taken();
     let pending = {
         let g = CORONA_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
@@ -956,19 +1013,25 @@ pub fn upload_corona_textures(renderer: &mut omsi_render::Renderer) {
             None => return,
         }
     };
-    let taken = taken + pending.len();
+    let mut handed = 0;
     for (id, source) in pending {
-        let (path, decoded) = match source {
-            CoronaSource::File(path) => (path.clone(), omsi_texture::decode_file(&path)),
-            CoronaSource::Memory { path, bytes } => {
-                (path.clone(), omsi_texture::decode_bytes(&bytes, &path))
+        if now {
+            match decode_corona(&source) {
+                (_, Ok(img)) => renderer.set_corona_texture(id, &img),
+                (path, Err(e)) => log::warn!("corona picture {}: {e}", path.display()),
             }
-        };
-        match decoded {
-            Ok(img) => renderer.set_corona_texture(id, &img),
-            Err(e) => log::warn!("corona picture {}: {e}", path.display()),
+        } else {
+            let Some(decoded) = decoded_corona(id, &source) else {
+                // (the ones after it wait too: `pictures_taken` counts from the front)
+                break;
+            };
+            if let Ok(img) = decoded.as_ref() {
+                renderer.set_corona_texture(id, img);
+            }
         }
+        handed += 1;
     }
+    let taken = taken + handed;
     // (and the `[spotlight_cookie]` pictures: see `cookie_picture_id`)
     let cookies = COOKIE_PICTURES
         .lock()

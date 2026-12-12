@@ -248,7 +248,7 @@ fn world_lights(
     vehicle_smoke: &str,
     player_first: bool,
 ) {
-    lights::upload_corona_textures(renderer);
+    lights::upload_corona_textures_now(renderer);
     world.update_light_map_atlas(renderer, eye);
     lights::collect(
         world, scene, daylight, eye, vehicles,
@@ -256,7 +256,7 @@ fn world_lights(
         lights::VehicleSmoke::from_setting(vehicle_smoke), player_first, 1.0,
     );
     // (and the pictures the lights asked for first now: a picture has the one frame)
-    lights::upload_corona_textures(renderer);
+    lights::upload_corona_textures_now(renderer);
 }
 
 /// The run's step: a tick of the simulation's fixed step (`omsi_sim::tick::RATE_HZ`), as
