@@ -106,6 +106,8 @@ pub(crate) fn run_offscreen(
     remotes_off: lan::LanGame,
 ) -> Result<()> {
     crate::frame_stages::log_order();
+    // (a shot has one frame: the displays' pictures are read in it, not on a worker)
+    omsi_scene::FreeTex::read_pictures_at_once(true);
     // (a dedicated server lets nobody new in before its world is there: see `set_starting`)
     let server = args.server.is_some();
     if let Some(l) = lan_off.as_mut().filter(|_| server) {

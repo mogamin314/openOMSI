@@ -8,13 +8,13 @@ type ReadPicture = Option<(Arc<omsi_texture::TextureData>, bool)>;
 
 /// The pictures a worker reads for `load_picture` (see [`FreeTex::picture_at_hand`]), by path:
 /// None while it reads, then what `get_gpu_fast` would have given (None: unreadable).
-static READ_AHEAD: std::sync::Mutex<
-    Option<std::collections::HashMap<PathBuf, Option<ReadPicture>>>,
-> = std::sync::Mutex::new(None);
+static READ_AHEAD: std::sync::Mutex<Option<ReadAhead>> = std::sync::Mutex::new(None);
+type ReadAhead = std::collections::HashMap<PathBuf, Option<ReadPicture>>;
 
-fn read_ahead(
-) -> std::sync::MutexGuard<'static, Option<std::collections::HashMap<PathBuf, Option<ReadPicture>>>>
-{
+/// Pictures read on the spot after all (`FreeTex::read_pictures_at_once`).
+static AT_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn read_ahead() -> std::sync::MutexGuard<'static, Option<ReadAhead>> {
     READ_AHEAD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -24,7 +24,9 @@ impl FreeTex {
     /// it. An O530's 32 roller-blind and advertisement pictures, read when the bus came into
     /// view, held that frame 80-100 ms (600 ms with the files not in the system's cache).
     pub fn picture_at_hand(&self, path: &Path) -> bool {
-        if self.shared.lock().contains_key(path) {
+        if AT_ONCE.load(std::sync::atomic::Ordering::Relaxed)
+            || self.shared.lock().contains_key(path)
+        {
             return true;
         }
         let mut g = read_ahead();
@@ -50,6 +52,12 @@ impl FreeTex {
                 false
             }
         }
+    }
+
+    /// Read the pictures in the frame that asks for them, as before `picture_at_hand`: for
+    /// offscreen shots, whose one frame must show the displays.
+    pub fn read_pictures_at_once(on: bool) {
+        AT_ONCE.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn load_picture(

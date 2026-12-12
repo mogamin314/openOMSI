@@ -359,6 +359,8 @@ pub(crate) fn sync_materials(
             f.current = Some(name);
         }
         if waiting {
+            // (built once every picture is there, even if a string went back meanwhile)
+            v.free_lights = None;
             continue;
         }
         if changed {
