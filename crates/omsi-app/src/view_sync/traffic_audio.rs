@@ -5,6 +5,9 @@ use glam::DVec3;
 use hashbrown::HashMap;
 use std::sync::Arc;
 
+/// OMSI's own AI horns, a car's and a lorry's (the heavy ones), in the game folder.
+const STOCK_HORNS: [&str; 2] = ["Sounds/AI_Cars/hupe.wav", "Sounds/AI_Cars/Hupe_Lkw.wav"];
+
 /// A vehicle definition's `[sound_ai]` (else `[sound]`) configuration, the folder its clips
 /// are named from, and those clips' files.
 pub(crate) struct SoundPlan {
@@ -72,6 +75,9 @@ impl Traffic {
         volume: f32,
     ) {
         self.update_riding_audio(audio, riding, volume);
+        // OMSI's own AI horns, read in the background at the start and kept (asked for each
+        // frame, so the trim below never lets them go): see `play_horns`
+        audio.clips_ready(&STOCK_HORNS.map(|f| omsi_cfg::resolve_path(&self.sim.root, f)));
         let freed = audio.trim_clips(std::time::Duration::from_secs(60));
         if freed > 0 && omsi_cfg::flags::OMSI_PROFILE.is_set() {
             log::info!(
@@ -159,15 +165,18 @@ impl Traffic {
             if plan.as_ref().is_some_and(|p| p.cfg.sounds.iter().any(|s| s.triggers.iter().any(|t| t.trim().eq_ignore_ascii_case("ev_AI_Horn")))) {
                 continue;
             }
-            let file = if *heavy { "Sounds/AI_Cars/Hupe_Lkw.wav" } else { "Sounds/AI_Cars/hupe.wav" };
+            let file = STOCK_HORNS[usize::from(*heavy)];
+            let stock = omsi_cfg::resolve_path(&self.sim.root, file);
+            // A car's own horn is read in the background the first time, as its sounds are
+            // (read on the spot, a horn held the frame up to 100 ms waiting for the file, the
+            // whole game idle); till it is there the car sounds OMSI's, which `update_audio`
+            // keeps at hand.
             let path = plan
                 .as_ref()
                 .and_then(|p| own_horn(&p.cfg).map(|f| omsi_cfg::resolve_path(&p.dir, f)))
                 .filter(|p| omsi_cfg::vfs::is_file(p))
-                .unwrap_or_else(|| omsi_cfg::resolve_path(&self.sim.root, file));
-            // (read in the background the first time, as the cars' own sounds are: read on the
-            // spot, the first horn of a drive held the frame 100 ms waiting for the file; that
-            // one horn is not heard)
+                .filter(|p| audio.clips_ready(std::slice::from_ref(p)))
+                .unwrap_or(stock);
             if !audio.clips_ready(std::slice::from_ref(&path)) {
                 continue;
             }
