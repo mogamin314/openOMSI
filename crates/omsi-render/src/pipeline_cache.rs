@@ -111,27 +111,63 @@ pub(crate) fn get(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
     if s.written.elapsed() >= CHECKPOINT {
         s.written = Instant::now();
         drop(slot);
-        save();
+        save_in_background();
     }
     Some(cache)
+}
+
+/// A checkpoint of `get` written by a thread of its own: the cache is some 20 MB, and taking it
+/// from the driver, summing and writing it held the frame that made a late pipeline 70 ms
+/// (once in every drive, some ten seconds after the start). One at a time; a checkpoint asked
+/// for while one is being written is left to the next.
+fn save_in_background() {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let started = std::thread::Builder::new()
+        .name("pipeline cache".into())
+        .spawn(|| {
+            save();
+            BUSY.store(false, Ordering::Release);
+        });
+    if started.is_err() {
+        BUSY.store(false, Ordering::Release);
+        save();
+    }
 }
 
 /// Write the cache to its file (after the pipelines were made, and at the end of the game, for
 /// the ones made later: puddles, Enhanced+). Nothing happens without a cache.
 pub fn save() {
-    let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(s) = slot.as_mut() else { return };
-    s.written = Instant::now();
-    let Some(data) = s.cache.get_data() else {
+    // (one writer at a time: the temporary file is the process's own, and a background
+    // checkpoint may still be writing when the game ends)
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    // the slot is held only to look: a pipeline made meanwhile must not wait for the file
+    let (cache, path, mut on_disk) = {
+        let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(s) = slot.as_mut() else { return };
+        s.written = Instant::now();
+        (s.cache.clone(), s.path.clone(), s.on_disk)
+    };
+    let Some(data) = cache.get_data() else {
         return;
     };
     if data.is_empty() {
         return;
     }
-    match write_if_changed(&s.path, &data, &mut s.on_disk) {
-        Ok(true) => log::info!("pipeline cache saved: {} KB", data.len() / 1024),
+    match write_if_changed(&path, &data, &mut on_disk) {
+        Ok(true) => {
+            log::info!("pipeline cache saved: {} KB", data.len() / 1024);
+            let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = slot.as_mut().filter(|s| s.path == path) {
+                s.on_disk = on_disk;
+            }
+        }
         Ok(false) => {}
-        Err(e) => log::warn!("pipeline cache not saved to {}: {e}", s.path.display()),
+        Err(e) => log::warn!("pipeline cache not saved to {}: {e}", path.display()),
     }
 }
 
