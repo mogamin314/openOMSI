@@ -510,7 +510,8 @@ impl Streamer {
         if unloaded > 0 {
             // the tiles only they depended on go too
             self.world.trim_staged(&self.requested);
-            // (room under the parked cars' cap: the ones held back come out)
+            // (room under the parked cars' cap: the ones held back come out; their boxes go
+            // into the lists made below, which an unload always makes at once)
             self.world.release_held_parked(renderer, scene);
         }
         let t_unload = t0.elapsed();

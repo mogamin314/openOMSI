@@ -163,7 +163,8 @@ impl crate::World {
     }
 
     /// Unloading gave room under the cap: the cars held back come out (shown, obstacles, a
-    /// parked car the traffic keeps clear of).
+    /// parked car the traffic keeps clear of). Their boxes reach the tile lists when the
+    /// caller makes them again (`refresh_tile_lists`, as tile streaming does after an unload).
     pub fn release_held_parked(
         &self,
         renderer: &omsi_render::Renderer,
@@ -175,7 +176,8 @@ impl crate::World {
         }
     }
 
-    /// The world's side of [`crate::World::release_held_parked`]: the instances to show.
+    /// The world's side of [`crate::World::release_held_parked`]: the instances to show. The
+    /// tile lists are left to the caller to make again (their obstacles and parked boxes).
     pub(crate) fn take_released_parked(&self) -> Vec<Vec<usize>> {
         let room = parked_room(self.parked_max, self.parked_live.load(Relaxed));
         if room == 0 {
@@ -215,7 +217,9 @@ impl crate::World {
                 held.put_back(key, h);
             }
         }
-        self.refresh_tile_lists();
+        // (no `refresh_tile_lists` here: the one caller releases them after tiles went, and
+        // the lists are made again right after that anyway - making them here too doubled the
+        // 4-13 ms every tile that went cost)
         out
     }
 }
