@@ -9,6 +9,12 @@ use omsi_model::TextTexture;
 use std::path::Path;
 use std::sync::Arc;
 
+fn decode_registered(p: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    crate::image_decode::decode(p)
+        .ok()
+        .map(|i| (i.width, i.height, i.rgba))
+}
+
 #[derive(Clone)]
 struct DecodedFontBitmap {
     width: u32,
@@ -240,11 +246,65 @@ impl FontLibrary {
 
     /// `get` with the registered picture decoder (`crate::image_decode`).
     pub fn load(&mut self, name: &str) -> Option<Arc<FontAtlas>> {
-        self.get(name, &|p| {
-            crate::image_decode::decode(p)
-                .ok()
-                .map(|i| (i.width, i.height, i.rgba))
-        })
+        self.get(name, &decode_registered)
+    }
+
+    /// Read the fonts called `names` into `lib` before a script asks for them (a vehicle
+    /// type's `GetFontIndex` names, see `Program::literal_arguments`). A display script asks
+    /// in its first frame, on the main thread: the Krüger matrix of the O530 asked for some
+    /// fifteen, 7-68 ms each with the files not yet in the system's cache, and held that
+    /// frame 435 ms. The bitmaps are decoded without the lock, so a script asking for another
+    /// font meanwhile waits for a look-up, not for a decode.
+    pub fn preload(lib: &parking_lot::Mutex<FontLibrary>, names: &[String]) {
+        for name in names {
+            let files: Vec<std::path::PathBuf> = {
+                let mut l = lib.lock();
+                if name.trim().is_empty() || l.atlases.contains_key(&name.to_ascii_lowercase()) {
+                    continue;
+                }
+                let Some(f) = l.find(name) else {
+                    // (remembered as missing, as `get` does)
+                    l.get(name, &decode_registered);
+                    continue;
+                };
+                let (alpha, color) = l.bitmap_paths(&f);
+                [alpha, color]
+                    .into_iter()
+                    .filter(|p| !l.images.contains_key(p))
+                    .collect()
+            };
+            let decoded: Vec<_> = files
+                .into_iter()
+                .map(|file| {
+                    let image =
+                        decode_registered(&file).map(|(width, height, rgba)| DecodedFontBitmap {
+                            width,
+                            height,
+                            pixels: rgba.into(),
+                        });
+                    (file, image)
+                })
+                .collect();
+            let mut l = lib.lock();
+            for (file, image) in decoded {
+                l.images.entry(file).or_insert(image);
+            }
+            // (the bitmaps are in `images` now: this only puts the atlas together)
+            l.get(name, &decode_registered);
+        }
+    }
+
+    /// The alpha and colour bitmaps of `f`, which sit beside the .oft that names them.
+    fn bitmap_paths(&self, f: &Font) -> (std::path::PathBuf, std::path::PathBuf) {
+        let fonts_dir = f
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.root.join("Fonts"));
+        (
+            omsi_cfg::resolve_path(&fonts_dir, &f.alpha),
+            omsi_cfg::resolve_path(&fonts_dir, &f.bitmap),
+        )
     }
 
     fn decoded_image(
@@ -279,14 +339,7 @@ impl FontLibrary {
         }
         let found = self.find(name);
         let atlas = found.and_then(|f| {
-            // the bitmaps sit beside the .oft that names them
-            let fonts_dir = f
-                .path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| self.root.join("Fonts"));
-            let alpha_path = omsi_cfg::resolve_path(&fonts_dir, &f.alpha);
-            let color_path = omsi_cfg::resolve_path(&fonts_dir, &f.bitmap);
+            let (alpha_path, color_path) = self.bitmap_paths(&f);
             let alpha = self.decoded_image(alpha_path, decode)?;
             let (aw, ah) = (alpha.width, alpha.height);
             let color = match self.decoded_image(color_path, decode) {
@@ -623,10 +676,9 @@ mod tests {
         assert_eq!(reads.get(), 1);
         let mut next = FontLibrary::new(Path::new("fonts"));
         next.index = Some(fonts);
-        assert!(
-            next.get("First", &|_| Some((2, 2, vec![255; 16])))
-                .is_some()
-        );
+        assert!(next
+            .get("First", &|_| Some((2, 2, vec![255; 16])))
+            .is_some());
     }
 
     /// A full-colour font whose colour bitmap is not the alpha's size takes each glyph

@@ -13,6 +13,30 @@ pub fn warm_up(world: &World, ty: &Arc<VehicleType>, hof: Option<Arc<omsi_vehicl
     let mut host = omsi_sim::VehicleHost::new(omsi_sim::SimClock::default());
     host.hof = hof;
     host.font_lib = Some(world.fonts.clone());
+    // the fonts its display scripts name, of every branch: the `{init}` below takes only the
+    // one of this start (the matrix picks its fonts by its resolution), and the others were
+    // read in the middle of the drive
+    let names = ty.program.literal_arguments("getfontindex");
+    if !names.is_empty() {
+        let fonts = world.fonts.clone();
+        rayon::spawn(move || omsi_sim::texttex::FontLibrary::preload(&fonts, &names));
+    }
+    // its passenger cabin and paths, read when a bus of the type first stops for people: in
+    // the middle of a drive the files of an articulated bus (two of each) held the people's
+    // frame 229 ms waiting for the disk. Read here once, the system keeps them at hand.
+    let def = &ty.def;
+    let files: Vec<std::path::PathBuf> = [def.passenger_cabin.as_ref(), def.paths.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|rel| omsi_cfg::resolve_path(def.dir(), rel))
+        .collect();
+    if !files.is_empty() {
+        rayon::spawn(move || {
+            for f in files {
+                let _ = std::fs::read(f);
+            }
+        });
+    }
     let mut vehicle = VehicleInstance::new(ty.clone(), host);
     vehicle.init_text_textures(&mut world.fonts.lock(), &|p| {
         omsi_texture::decode_file(p)
