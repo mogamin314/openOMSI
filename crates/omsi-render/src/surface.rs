@@ -158,7 +158,11 @@ pub(crate) fn present_mode(
     match supported {
         Some(list) if list.contains(&asked) => asked,
         Some(_) => {
-            log::warn!("OMSI_PRESENT_MODE: the surface has no {asked:?}; using {auto:?}");
+            // `set_vsync` asks every frame: say it once, not once a frame
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                log::warn!("OMSI_PRESENT_MODE: the surface has no {asked:?}; using {auto:?}")
+            });
             auto
         }
         None => auto,
