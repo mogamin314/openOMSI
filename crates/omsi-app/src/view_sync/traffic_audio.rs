@@ -165,6 +165,12 @@ impl Traffic {
                 .and_then(|p| own_horn(&p.cfg).map(|f| omsi_cfg::resolve_path(&p.dir, f)))
                 .filter(|p| omsi_cfg::vfs::is_file(p))
                 .unwrap_or_else(|| omsi_cfg::resolve_path(&self.sim.root, file));
+            // (read in the background the first time, as the cars' own sounds are: read on the
+            // spot, the first horn of a drive held the frame 100 ms waiting for the file; that
+            // one horn is not heard)
+            if !audio.clips_ready(std::slice::from_ref(&path)) {
+                continue;
+            }
             let Some(clip) = audio.load_clip(&path) else { continue };
             let at = *position + DVec3::Z * 0.8;
             audio.play(
