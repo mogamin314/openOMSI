@@ -147,7 +147,8 @@ fn western_only(b: u8) -> bool {
 ///   only one ě in a file that is otherwise plain).
 ///
 /// On a Windows with a double-byte ANSI code page, what is not UTF-8 and reads in that one
-/// without a broken character is in it.
+/// without a broken or private-use character is preferred. Shift-JIS also needs evidence
+/// of Japanese text so that a Western name does not turn into unrelated kanji.
 pub fn detect(bytes: &[u8]) -> CodePage {
     detect_on(bytes, system_code_page())
 }
@@ -166,7 +167,26 @@ fn reads_as(page: CodePage, bytes: &[u8]) -> bool {
     if text.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
         return false;
     }
-    page != CodePage::ShiftJis || looks_japanese(bytes)
+    page != CodePage::ShiftJis
+        || looks_japanese(bytes)
+        || (has_kanji_label(bytes, &text) && single_byte_page(bytes, None) == CodePage::Windows1252)
+}
+
+/// A whole line of at least two kanji (a stop name) may have only ASCII-range trail
+/// bytes. Accept it only if that same line would contain a C1 control in Windows-1252.
+/// Keep other single-byte detections and printable Western text unchanged.
+fn has_kanji_label(bytes: &[u8], text: &str) -> bool {
+    let control = |b: &u8| matches!(*b, 0x81 | 0x8D | 0x8F | 0x90 | 0x9D);
+    bytes.iter().any(control)
+        && bytes
+            .split(|b| matches!(b, b'\r' | b'\n'))
+            .zip(text.split(['\r', '\n']))
+            .any(|(raw, line)| {
+                let label = line.trim();
+                raw.iter().any(control)
+                    && label.chars().nth(1).is_some()
+                    && label.chars().all(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+            })
 }
 
 /// Whether Shift-JIS `bytes` are Japanese rather than Windows-1252 text that happens to read
@@ -215,6 +235,10 @@ fn detect_on(bytes: &[u8], system: Option<CodePage>) -> CodePage {
             return page;
         }
     }
+    single_byte_page(bytes, system)
+}
+
+fn single_byte_page(bytes: &[u8], system: Option<CodePage>) -> CodePage {
     let (mut letters, mut in_runs, mut run) = (0usize, 0usize, 0usize);
     let close_run = |run: &mut usize, in_runs: &mut usize| {
         if *run >= 3 {
@@ -644,6 +668,38 @@ mod tests {
         // and a Chinese system still reads GBK
         let gbk = encoding_rs::GBK.encode("公交车站").0.into_owned();
         assert_eq!(detect_on(&gbk, CodePage::double_byte(936)), CodePage::Gbk);
+    }
+
+    #[test]
+    fn short_station_names_with_a_control_in_1252_keep_their_kanji_on_932() {
+        let sjis = CodePage::double_byte(932);
+        // Each trailing byte is below 0x80. As 1252 the leading 0x90 and 0x8f are controls.
+        for name in ["新宿駅", "渋谷"] {
+            for eol in ["\r\n", "\n", "\r"] {
+                let text = format!("[station]{eol}12345{eol}0{eol}{name}{eol}");
+                let (bytes, _, failed) = encoding_rs::SHIFT_JIS.encode(&text);
+                assert!(!failed);
+                let page = detect_on(&bytes, sjis);
+                assert_eq!(page, CodePage::ShiftJis, "{name}");
+                assert_eq!(page.encoding().decode_without_bom_handling(&bytes).0, text);
+                assert_eq!(detect_on(&bytes, None), CodePage::Windows1252);
+            }
+        }
+        for name in ["Eichenhöhe", "the driver’s seat", "ƒoƒX", "‰H“c", "ÊÞ½"] {
+            assert_eq!(detect_on(&cp1252(name), sjis), CodePage::Windows1252, "{name}");
+        }
+        // 0x8f spells a capital Ź on 1250. A valid 1250 detection takes precedence.
+        let polish = encoding_rs::WINDOWS_1250.encode("ŹaŹb").0;
+        assert_eq!(detect_on(&polish, sjis), CodePage::Windows1250);
+        // An existing Cyrillic detection also wins over a possible two-kanji line.
+        let cyrillic = b"\x8fa\x92J\r\n\xc0\xc1\xc2\xc3";
+        assert_eq!(detect_on(cyrillic, sjis), CodePage::Windows1251);
+        // A lone control on another line must not be evidence for an ambiguous label.
+        assert_eq!(detect_on(b"\x90V\r\n\x89H\x93c", sjis), CodePage::Windows1252);
+        // Ambiguous legacy labels can be supplied as UTF-8 without a system override.
+        for name in ["羽田", "バス", "ﾊﾞｽ"] {
+            assert_eq!(detect_on(name.as_bytes(), sjis), CodePage::Utf8);
+        }
     }
 
     #[test]
