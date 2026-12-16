@@ -218,6 +218,18 @@ impl Offscreen<'_> {
             log::info!("server: stopping");
             return false;
         }
+        // what the server holds, every ten minutes: one that grew with every new bus until
+        // the kernel stopped it is told apart by which of these grows
+        if i > 0 && i.is_multiple_of(super::steps_in(600.0)) {
+            let (served, served_bytes) = omsi_lan::mods::vehicles::served_files_held();
+            log::info!(
+                "server memory: {:.0} MB in use; {} players' buses read and held; {served} files served last held ({:.0} MB); textures {:.0} MB",
+                crate::memory::process_memory().unwrap_or(0) as f64 / 1e6,
+                omsi_lan::remote_load::held(),
+                served_bytes as f64 / 1e6,
+                renderer.texture_bytes(scene) as f64 / 1e6,
+            );
+        }
         if i.is_multiple_of(super::steps_in(1.0)) {
             if let Some(l) = lan_off.as_mut() {
                 crate::server::enforce_vehicles(l);
@@ -1261,17 +1273,31 @@ impl Offscreen<'_> {
         // for its detail: the followed car's, else the player's bus): the puddles and the wet
         // asphalt the renderer draws (none under snow, OMSI_WETNESS as the picture takes it).
         // A dedicated server's picture (a 64x36 offscreen one) is never looked at: no spray
-        // to throw for every AI car in the rain
+        // to throw for every AI car in the rain. Dry dirt and snow as in the window (#1620)
         let spray_wet = puddles::road_wetness(*wetness, weather.snow);
         let snowing = weather.snow || weather.snow_on_road || precip_of(weather).0 == 2;
         omsi_sim::particles::set_road_water(
             (!snowing).then(|| puddles::road_water_hook(world, spray_wet)),
         );
         let server = crate::server::SERVER_MODE.load(std::sync::atomic::Ordering::Relaxed);
-        if !server
-            && (spray_wet > 0.0 || !spray.is_empty())
-            && !omsi_cfg::flags::OMSI_NO_SPRAY.is_set()
-        {
+        let rain_quality = world.settings.rain_quality();
+        let work = steps::offscreen_spray_work(
+            server,
+            settings.tyre_dust,
+            snowing,
+            spray_wet,
+            !spray.is_empty(),
+            || {
+                steps::any_dusty_tyre(
+                    world,
+                    player.as_ref(),
+                    traffic.as_ref(),
+                    remotes_off,
+                    rain_quality,
+                )
+            },
+        );
+        if let Some(dust) = work.filter(|_| !omsi_cfg::flags::OMSI_NO_SPRAY.is_set()) {
             let eye = traffic
                 .as_ref()
                 .and_then(|t| follow_id(args, Some(t)).and_then(|id| follow_camera(Some(t), id)))
@@ -1291,7 +1317,8 @@ impl Offscreen<'_> {
                 steps::spray_wind(weather),
                 world,
                 spray_wet,
-                world.settings.rain_quality(),
+                rain_quality,
+                dust,
             );
         }
         // (the air and the sun dry the road as in the window; no snow cover kept here to melt)

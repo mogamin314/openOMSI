@@ -4,6 +4,7 @@
 //! the window does (its clock goes on, the settings count); the parameters left say what
 //! only one of them has (a pause, LAN players, plugins).
 
+pub(crate) use super::surroundings::{any_dusty_tyre, offscreen_spray_work};
 use super::*;
 use crate::view_sync::people::PeopleView;
 use crate::view_sync::traffic::TrafficView;
@@ -28,6 +29,7 @@ pub(crate) fn traffic_tick(
     player_rail: Option<(usize, bool)>,
 ) -> f64 {
     t.others = lan_outlines(remotes);
+    note_horns(&mut t.horns, player, remotes);
     t.others.extend(own_outlines(player, placed));
     t.other_blinkers = outline_indicators(remotes, player, placed);
     if !paused {
@@ -49,6 +51,8 @@ pub(crate) fn traffic_tick(
                 .is_some_and(|v| v > 0.5),
             dt,
         );
+        // (the cars it let go thank it with their hazards, #3437)
+        t.note_thanks(dt);
         // (the lanes under the player's rear sections keep their lights asked, #3248)
         t.player_tail = player
             .map(|p| {
@@ -386,7 +390,8 @@ pub(crate) fn humans_after_step(
     // validators used: the bus's `ev_Stamper` sound (every validator, as in OMSI 2) and
     // `ev_StamperN` for the one used, with the script triggers `PAX_Stamper_Used` and
     // `PAX_StamperN_Used`
-    for (bus, stamper) in h.take_stamped() {
+    // (#1435: a rejected scan has `ev_Stamper_Reject` and `PAX_Stamper(N)_Rejected` instead)
+    for (bus, stamper, ok) in h.take_stamped() {
         let vehicle = match bus {
             None => player.as_deref_mut().map(|p| &mut p.vehicle),
             Some(id) => traffic
@@ -395,11 +400,20 @@ pub(crate) fn humans_after_step(
                 .map(|c| &mut c.vehicle),
         };
         let Some(v) = vehicle else { continue };
-        v.host.fired_triggers.push("ev_Stamper".into());
-        v.trigger("PAX_Stamper_Used");
+        let (sound, done) = if ok {
+            ("", "Used")
+        } else {
+            ("_Reject", "Rejected")
+        };
+        v.host
+            .fired_triggers
+            .push(format!("ev_Stamper{sound}").into());
+        v.trigger(&format!("PAX_Stamper_{done}"));
         if let Some(k) = stamper {
-            v.host.fired_triggers.push(format!("ev_Stamper{k}").into());
-            v.trigger(&format!("PAX_Stamper{k}_Used"));
+            v.host
+                .fired_triggers
+                .push(format!("ev_Stamper{k}{sound}").into());
+            v.trigger(&format!("PAX_Stamper{k}_{done}"));
         }
     }
     for (bus, event) in h.take_sale_events() {
@@ -599,7 +613,9 @@ pub(crate) fn duty_step(
 /// The tyres' spray (see `puddles`): what every vehicle's tyres throw up from the water on
 /// the road, `wetness` as wet as the picture draws it, the air moving with `wind`. At a
 /// lower `quality` (`rain::quality`) only the player's bus throws spray (1), or none (0):
-/// what is in the air settles all the same.
+/// what is in the air settles all the same. `tyre_dust` off (the setting, or snow on the
+/// road) turns the optional dry-dirt dust off altogether, including under a roof and on the
+/// frames after the rain.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn throw_spray(
     spray: &mut puddles::Spray,
@@ -612,6 +628,7 @@ pub(crate) fn throw_spray(
     world: &World,
     wetness: f32,
     quality: u8,
+    tyre_dust: bool,
 ) {
     let mut vehicles: Vec<(u64, &omsi_sim::VehicleInstance)> = Vec::new();
     if let Some(p) = player.filter(|_| quality > 0) {
@@ -642,11 +659,24 @@ pub(crate) fn throw_spray(
         );
     }
     spray.frame(dt, &vehicles, eye, wind, &|x, y, z| {
-        // (none under a bridge or a canopy: Enhanced draws the road dry there)
         if world.roofed_at(x, y, z) {
-            return puddles::Water::default();
+            return puddles::Water {
+                // (a roofed tyre can shed dust in the rain only when dust is enabled)
+                dust: if tyre_dust {
+                    puddles::dry_dust_of(world.surface_under(DVec3::new(x, y, z)), 0.0)
+                } else {
+                    0.0
+                },
+                ..Default::default()
+            };
         }
-        puddles::water_at(x, y, world.wet_road_at(x, y, wetness))
+        let mut w = puddles::water_at(x, y, world.wet_road_at(x, y, wetness));
+        // (only a dry surface can throw dust, so a wet frame needs no lookup, and a
+        // disabled setting leaves the water untouched even after the rain)
+        if tyre_dust && wetness < 0.15 {
+            w.dust = puddles::dry_dust_of(world.surface_under(DVec3::new(x, y, z)), wetness);
+        }
+        w
     });
 }
 
@@ -761,18 +791,13 @@ pub(crate) fn dress_lighting(
     settings: &crate::settings::Settings,
 ) {
     // (the box is in the model frame: a body a negative [boogies] turns round has it the
-    // other way round on its path)
-    lighting.inside = inside.and_then(|v| {
-        v.ty.def
-            .bounding_box
-            .map(|bb| (v.position, v.body_heading(), bb))
-    });
-    lighting.inside_rotation = inside
-        .filter(|v| v.ty.def.bounding_box.is_some())
-        .map(|v| v.body_rotation());
-    lighting.pane_tilt = inside
-        .filter(|v| v.ty.def.bounding_box.is_some())
-        .map_or([0.0, 1.0, 0.0, 1.0], pane_tilt);
+    // other way round on its path. Without a `[boundingbox]`, the model's box: the 71-623
+    // tram declares none, and with no box at all its classic headlight lit its own front, #4559)
+    // (taken once: without a `[boundingbox]` it is folded from every mesh's box)
+    let boxed = inside.and_then(|v| v.ty.body_box().map(|bb| (v, bb)));
+    lighting.inside = boxed.map(|(v, bb)| (v.position, v.body_heading(), bb));
+    lighting.inside_rotation = boxed.map(|(v, _)| v.body_rotation());
+    lighting.pane_tilt = boxed.map_or([0.0, 1.0, 0.0, 1.0], |(v, _)| pane_tilt(v));
     let puddle_surface = lighting
         .inside
         .and_then(|(o, _, _)| world.and_then(|w| w.puddle_surface(o)));
@@ -781,7 +806,16 @@ pub(crate) fn dress_lighting(
     lighting.puddle_parts = inside
         .into_iter()
         .flat_map(|v| &v.trailers)
-        .filter_map(|t| t.ty.def.bounding_box.map(|bb| (t.position, t.heading, bb)))
+        .filter_map(|t| {
+            // (a part coupled the other way round stands turned about its own origin, as in
+            // `omsi_scene::rain::vehicle_boxes`: the model's box is off its middle)
+            let heading = if t.reversed {
+                t.heading + 180.0
+            } else {
+                t.heading
+            };
+            t.ty.body_box().map(|bb| (t.position, heading, bb))
+        })
         .take(3)
         .collect();
     lighting.detail = settings.detail_textures;
@@ -884,3 +918,25 @@ fn switch_rules(
 #[cfg(test)]
 #[path = "steps_tests.rs"]
 mod tests;
+
+/// The horns of the player's bus and of the LAN players' buses into the one stream the
+/// waiting people and the double-parked cars answer (`HornEvents`).
+fn note_horns(
+    h: &mut omsi_sim::horn_events::HornEvents,
+    player: Option<&Player>,
+    remotes: &lan::LanGame,
+) {
+    use omsi_sim::horn_events::{HornEvents, HornPress};
+    let press = |key, v: &omsi_sim::VehicleInstance| HornPress {
+        key,
+        position: v.position,
+        heading: v.heading,
+        bounding_box: HornPress::outline(v.ty.def.bounding_box),
+    };
+    if let Some(p) = player {
+        h.note_count(p.vehicle.host.honks, press(p.uid, &p.vehicle));
+    }
+    for (id, r) in &remotes.remotes {
+        h.note_sounding(r.horn_on(), press(HornEvents::remote_key(*id), r.vehicle()));
+    }
+}

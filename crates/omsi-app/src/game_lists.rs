@@ -28,8 +28,6 @@ pub(crate) enum ListKind {
     BanList,
     /// The options of the game, on this page of the settings window.
     Options(usize),
-    /// Confirmation of graphical settings in the active session.
-    GraphicsConfirm(usize),
     /// What can be done with the vehicle, on this page.
     Vehicle(usize),
     /// The clock, the weather and the traffic, on this page.
@@ -719,32 +717,6 @@ pub(crate) fn items(app: &App, kind: &ListKind) -> Vec<(String, String)> {
         | ListKind::PlayerPage(_)
         | ListKind::PlayerDo(..)
         | ListKind::BanList => return crate::player_list::items(app, kind),
-        ListKind::GraphicsConfirm(_) => {
-            return vec![
-                (
-                    row(
-                        "Apply graphics changes?",
-                        'i',
-                        "",
-                        "Confirm within 20 seconds; otherwise the previous values are restored.",
-                        None,
-                    ),
-                    "noop".into(),
-                ),
-                button(
-                    "Apply now",
-                    "Confirm",
-                    "Apply compatible graphics options in-game. Renderer mode and device formats require restart.",
-                    "graphics_confirm",
-                ),
-                button(
-                    "Cancel changes",
-                    "Revert",
-                    "Restore the graphics settings from before editing.",
-                    "graphics_cancel",
-                ),
-            ];
-        }
         ListKind::Options(_) | ListKind::Vehicle(_) | ListKind::World(_) => {
             let Some((mut pages, tab)) = pages_of(app, kind) else {
                 return out;
@@ -808,6 +780,8 @@ pub(crate) fn items(app: &App, kind: &ListKind) -> Vec<(String, String)> {
             return out;
         }
         ListKind::Lines => {
+            // (#3444) the duty driven: its trips beside it, without ending it
+            out.extend(duty_row(app));
             if let Some(sch) = crate::duty_book::timetable(app) {
                 let mut lines: Vec<&omsi_timetable::Line> = sch
                     .data
@@ -1277,7 +1251,6 @@ pub(crate) fn menu_extras(
     };
     match kind {
         ListKind::Options(_) => (MenuKind::Options, head("Options..."), None),
-        ListKind::GraphicsConfirm(_) => (MenuKind::List, head("Confirm graphics changes"), None),
         ListKind::Vehicle(_) => (MenuKind::Options, head("Vehicle options..."), None),
         ListKind::World(_) => (MenuKind::Options, head("World options..."), None),
         ListKind::Controls => (MenuKind::Options, head("Controls..."), None),
@@ -1373,6 +1346,8 @@ pub(crate) fn menu_extras(
                     time: None,
                 })
             });
+            // (#3444) the duty driven: every trip of its tour
+            let preview = schedule.and_then(|s| duty_preview(s, action)).or(preview);
             (MenuKind::Lines, head("Line and tour..."), preview)
         }
         ListKind::Tours(line_name, pick) => {
@@ -1509,33 +1484,6 @@ pub(crate) fn run(app: &mut App, kind: &ListKind, action: &str) -> Option<ListKi
     run_move(app, kind, action, Move::Next)
 }
 
-fn graphics_back(app: &App, kind: &ListKind) -> Option<ListKind> {
-    match kind {
-        ListKind::Options(tab) if app.menus.graphics_before.is_some() => {
-            Some(ListKind::GraphicsConfirm(*tab))
-        }
-        _ => None,
-    }
-}
-
-/// Handle the two buttons of the graphics confirmation.
-fn graphics_confirmation_action(
-    app: &mut App,
-    tab: usize,
-    action: &str,
-    mv: Move,
-) -> Option<ListKind> {
-    if !matches!(mv, Move::Next) {
-        return Some(ListKind::GraphicsConfirm(tab));
-    }
-    match action {
-        "graphics_confirm" => apply_graphics_changes(app),
-        "graphics_cancel" => cancel_graphics_changes(app),
-        _ => return Some(ListKind::GraphicsConfirm(tab)),
-    }
-    Some(ListKind::Options(tab))
-}
-
 /// Do a line of the list, a setting changed as `mv` says (Enter and a click on a line are
 /// `Move::Next`; the arrows and a click on a slider or a stepper the others).
 pub(crate) fn run_move(app: &mut App, kind: &ListKind, action: &str, mv: Move) -> Option<ListKind> {
@@ -1552,8 +1500,10 @@ pub(crate) fn run_move(app: &mut App, kind: &ListKind, action: &str, mv: Move) -
         return crate::player_list::back(kind);
     }
     if action == "back" {
-        if let Some(next) = graphics_back(app, kind) {
-            return Some(next);
+        // Leaving the options with edits pending asks first (a popup, not a page).
+        if matches!(kind, ListKind::Options(_)) && app.menus.graphics_before.is_some() {
+            open_graphics_popup(app);
+            return Some(kind.clone());
         }
         return match kind {
             ListKind::Tours(..) => Some(ListKind::Lines),
@@ -1566,16 +1516,11 @@ pub(crate) fn run_move(app: &mut App, kind: &ListKind, action: &str, mv: Move) -
             ListKind::AdminPlayers | ListKind::AdminClassic => Some(ListKind::Admin),
             ListKind::AdminPlayer(_) => Some(ListKind::AdminPlayers),
             ListKind::AdminConfirm(_, t) => Some(ListKind::AdminPlayer(*t)),
-            ListKind::GraphicsConfirm(tab) => {
-                cancel_graphics_changes(app);
-                Some(ListKind::Options(*tab))
-            }
             _ => None,
         };
     }
     let (verb, arg) = action.split_once(' ').unwrap_or((action, ""));
     match kind {
-        ListKind::GraphicsConfirm(tab) => graphics_confirmation_action(app, *tab, action, mv),
         ListKind::ControllerDevices(_)
         | ListKind::Controller(..)
         | ListKind::ControllerAxis(..)
@@ -1608,15 +1553,6 @@ pub(crate) fn run_move(app: &mut App, kind: &ListKind, action: &str, mv: Move) -
             // (the arrows and a click on a stepper only change values: no buttons)
             let step = matches!(mv, Move::Next);
             match verb {
-                "graphics_apply" if step => {
-                    return Some(ListKind::GraphicsConfirm(match kind {
-                        ListKind::Options(tab) => *tab,
-                        _ => 0,
-                    }));
-                }
-                "graphics_discard" if step => {
-                    cancel_graphics_changes(app);
-                }
                 "vr_nav_edit" if step && app.vr_active() && app.player.is_some() => {
                     app.start_vr_nav_edit();
                     return None;
@@ -1706,6 +1642,7 @@ pub(crate) fn run_move(app: &mut App, kind: &ListKind, action: &str, mv: Move) -
             if matches!(mv, Move::Next) {
                 match verb {
                     "bus_font_fallback" => {}
+                    "bus_font_refresh" => dropdown_apply(app, "bus_font_refresh"),
                     "custom_number_edit" => {
                         if app.menus.menu_edit_number {
                             app.apply_number_edit();
@@ -1766,6 +1703,7 @@ pub(crate) fn run_move(app: &mut App, kind: &ListKind, action: &str, mv: Move) -
         }
         ListKind::Lines => match verb {
             "line" => Some(ListKind::Tours(arg.to_string(), None)),
+            "mine" => Some(ListKind::Lines),
             "free" => {
                 end_duty(app);
                 None

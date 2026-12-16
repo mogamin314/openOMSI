@@ -133,7 +133,7 @@ pub(super) struct Community {
 }
 
 impl Community {
-    pub(super) fn new(root: &Path) -> Self {
+    pub(super) fn new(root: &Path, cache: Option<&Path>) -> Self {
         let agent = photo_agent();
         let online = fetch(
             agent
@@ -145,7 +145,9 @@ impl Community {
         .unwrap_or_default()
         .into_iter();
         let use_offline = online.len() == 0;
-        let cache = root.join("cache").join("loading-photos");
+        let cache = cache
+            .map_or_else(|| root.join("cache"), Path::to_path_buf)
+            .join("loading-photos");
         let mut offline: Vec<_> = cache_paths(&cache).collect();
         fastrand::shuffle(&mut offline);
         Self {
@@ -329,8 +331,7 @@ mod tests {
             3
         );
         assert!(cached.iter().any(|(_, photo)| {
-            photo.image.get_pixel(0, 0)[0] == 5
-                && photo.credit.as_deref() == Some("Foto da Comunidade by: \"author5\"")
+            photo.image.get_pixel(0, 0)[0] == 5 && photo.credit.as_deref() == Some("author5")
         }));
         assert!(!cache.join(".incoming").exists());
     }

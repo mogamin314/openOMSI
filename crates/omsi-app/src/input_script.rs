@@ -934,6 +934,13 @@ impl App {
                     }
                 }
             }
+            // (#3719) a coin or note by its value, in the map's money
+            let change = (omsi_input::shortcuts::SHORTCUTS.iter())
+                .filter(|s| s.id.starts_with("give_change_"))
+                .find(|s| bound!(s.id))
+                .and_then(|s| omsi_input::shortcuts::change_value(s.id));
+            let cabin = bound!("cabin_temperature");
+            self.shortcut_services(change, cabin);
             // I by default: every saloon light circuit of the bus at once (OMSI has a
             // key for each: 7, 8, 9 - see Player::toggle_saloon_lights).
             if self.view != "free"
@@ -1652,7 +1659,14 @@ impl App {
                 }
                 // `shot <file>`: the window's own view into a PNG, drawn from the scene the
                 // window is showing (the only way to see what the window path renders)
-                "shot" => self.perf.shot = Some((PathBuf::from(arg), true)),
+                "shot" => {
+                    // (a phone's relative path, as OMSI_PROFILE_JSON's: in the content folder)
+                    let file = match std::env::var_os("OMSI_CONTENT") {
+                        Some(c) if crate::platform::MOBILE => std::path::Path::new(&c).join(arg),
+                        _ => PathBuf::from(arg),
+                    };
+                    self.perf.shot = Some((file, true))
+                }
                 // `notify <id> <seconds> <kind> <text>`: a notification, as the server's
                 // `notify` sends one (to look at the cards)
                 "notify" => match cmd
@@ -1719,6 +1733,7 @@ impl App {
             }
         }
         self.input.dragging = false;
+        self.milezero_drag_end();
         self.input.drag_delta = (0.0, 0.0);
         self.input.buttons_held = (false, false);
         self.input.both_drag = None;
