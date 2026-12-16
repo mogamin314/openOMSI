@@ -43,8 +43,16 @@ def load_summary(path: Path) -> dict[str, Any]:
     summary = value.get("summary")
     if not isinstance(summary, dict):
         raise ValueError(f"{path}: missing summary object")
-    for metric in (FPS_METRIC, *LATENCY_METRICS):
-        number(summary.get(metric), f"{path}:{metric}")
+    # Closing the game during warm-up still produces a schema 1 report with no
+    # samples. A zero baseline would make every regression look like 0%.
+    frames = summary.get("frames")
+    if type(frames) is not int or frames <= 0:
+        raise ValueError(f"{path}: frames must be a positive integer")
+    for metric in ("measured_seconds", FPS_METRIC, *LATENCY_METRICS):
+        if number(summary.get(metric), f"{path}:{metric}") <= 0:
+            raise ValueError(f"{path}: {metric} must be positive")
+    if summary.get("frame_limit_reached"):
+        print(f"warning: {path}: frame limit reached; statistics may be truncated", file=sys.stderr)
     stages = summary.get("stage_average_ms", {})
     if not isinstance(stages, dict):
         raise ValueError(f"{path}: summary.stage_average_ms is not an object")
@@ -199,8 +207,8 @@ def main(argv: list[str] | None = None) -> int:
     for metric, limit, label in checks:
         if limit is None:
             continue
-        if limit < 0:
-            print(f"error: threshold for {label} must be >= 0", file=sys.stderr)
+        if not math.isfinite(limit) or limit < 0:
+            print(f"error: threshold for {label} must be finite and >= 0", file=sys.stderr)
             return 2
         regression = result["metrics"][metric]["regression_percent"]
         if regression > limit:
