@@ -157,6 +157,7 @@ pub struct TrafficSim {
     /// the second, and so on. It applies on the paths without a rule for the group.
     pub uvg_defaults: Arc<Vec<i32>>,
     pub cars: Vec<AiCar>,
+    pub trolley_wires: Option<Arc<omsi_trolley::WireNet>>,
     /// The random cars out of range (see `DormantCar`).
     pub dormant: Vec<DormantCar>,
     /// `time` when the dormant cars last moved on.
@@ -295,6 +296,9 @@ pub struct TrafficSim {
     /// The player's tram or train on the rails, set before each `tick`: it asks the lights on
     /// the track ahead as an AI one does (they stayed red for the player).
     pub player_rail: Option<PlayerRail>,
+    /// The player's vehicle's sections (`lights::tail_parts`), set before each `tick`: the
+    /// lights of the lanes they stand on stay asked until the last has left (#3248).
+    pub player_tail: Vec<lights::TailPart>,
     /// The map's signalling blocks (`signals.cfg`) and its configured points.
     pub blocks: blocks::BlockSys,
     pub switch_board: blocks::SwitchBoard,
