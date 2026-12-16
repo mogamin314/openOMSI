@@ -965,6 +965,7 @@ impl World {
             .load(std::sync::atomic::Ordering::Relaxed);
         let mut uploaded_bytes = 0u64;
         let upload_cap = upgrade_upload_cap(self.texture_budget_bytes());
+        let keep_whole = self.gpu.lock().keep_whole;
         loop {
             if deadline
                 .map(|d| std::time::Instant::now() >= d)
@@ -1046,7 +1047,7 @@ impl World {
             };
             let before = scene.texture_bytes_of(id);
             let player_texture = vid.is_some() && self.player_textures.lock().contains(&path);
-            let allowed = if player_texture {
+            let allowed = if keep_whole || player_texture {
                 // Player textures are exempt from the soft texture budget, not the
                 // card's hard allocation bound (the old image is still resident).
                 card_near_room(video_limit, card)
@@ -1075,7 +1076,7 @@ impl World {
             let upload = if player_texture && data.gpu_bytes() <= allowed {
                 data.clone()
             } else {
-                let Some(upload) = fit_upgrade(&data, allowed).filter(|upload| {
+                let Some(upload) = upgrade_within(&data, allowed, keep_whole).filter(|upload| {
                     (vid.is_some() && !tracked_vehicle)
                         || before == 0
                         || scene
@@ -1330,8 +1331,18 @@ impl World {
                 card.budget.map_or_else(|| "-".to_string(), |b| format!("{} MB", mb(b))),
                 if video_limit == 0 { "-".to_string() } else { format!("{} MB", mb(video_limit)) },
                 mb(card.textures), mb(card.meshes), mb(card.other),
-                if card_over > 0 { ": the textures give way" } else { ": room again" },
+                if card_over == 0 {
+                    ": room again"
+                } else if gpu.keep_whole {
+                    ": full texture quality retained"
+                } else {
+                    ": the textures give way"
+                },
             );
+        }
+        if gpu.keep_whole {
+            memo.checked = Some(t0);
+            return queue_whole_restores(&mut gpu, scene, (&pending, &player), any_dropped, t0);
         }
         if pass == BudgetPass::AfterStreaming && usage <= limit && !memo.resume {
             // (the bytes are all a forced look is for: the restores wait for the second's)
@@ -1885,16 +1896,6 @@ pub(super) fn mesh_bounds(m: &MeshData, xf: &Mat4, origin: DVec3) -> [f64; 4] {
         b[3] = b[3].max(w.y);
     }
     b
-}
-
-/// What all textures of the scene (`total`, bytes) hold beyond half of the graphics card's
-/// own memory (none on a card that shares the system's memory, whose size is not known).
-fn texture_overdraft(total: u64) -> u64 {
-    let vram_mb = omsi_render::ADAPTER_VRAM_MB.load(std::sync::atomic::Ordering::Relaxed);
-    if vram_mb == 0 {
-        return 0;
-    }
-    total.saturating_sub(vram_mb * 1_000_000 / 2)
 }
 
 /// Which look at the texture budget (see [`World::update_texture_budget`]).

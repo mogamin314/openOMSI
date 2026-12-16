@@ -3,6 +3,8 @@
 use super::*;
 use omsi_input::auto_shift::GateMemory;
 
+mod head_limits;
+use head_limits::{HEAD_BACK, HEAD_FORWARD, HEAD_SIDE, head_stop};
 mod cameras;
 pub(crate) mod cruise;
 mod doors;
@@ -212,6 +214,9 @@ pub(crate) struct Player {
     /// OMSI's `change_give` / `change_take` keys: hand the passenger
     /// at the desk all the change owed at once / take back what lies on the change tray.
     pub(crate) give_change: bool,
+    /// Coins and notes by value the change shortcuts asked for (#3719), handed out in the
+    /// map's money by the passengers' frame.
+    pub(crate) change_values: Vec<f32>,
     /// The triggers a controller button's door action (`door_<n>`, `doors_all`) fired, by
     /// action: let go, their `_off` is fired (see [`Player::door_key`]).
     pub(crate) door_buttons: hashbrown::HashMap<String, Vec<String>>,
@@ -610,6 +615,7 @@ impl Player {
     pub(crate) fn action(&mut self, name: &str, pressed: bool) -> bool {
         if pressed {
             log::info!("action: {name}");
+            self.vehicle.host.count_horn(name);
         }
         if name.eq_ignore_ascii_case("clear_window_snow") {
             if pressed {
@@ -621,11 +627,7 @@ impl Player {
             || name.eq_ignore_ascii_case("blinker_right_toggle")
         {
             if pressed {
-                self.toggle_indicator(if name.eq_ignore_ascii_case("blinker_left_toggle") {
-                    1
-                } else {
-                    2
-                });
+                self.toggle_indicator(2 - name.eq_ignore_ascii_case("blinker_left_toggle") as u8);
             }
             return true;
         }
@@ -1235,6 +1237,11 @@ impl Player {
                 3000.0 / 100.0,
                 2000.0 / 100.0,
             );
+            // (#3953) the head goes only as far as the seat lets it: back, the backrest
+            // stops it (a bus or car made to pull away hard threw the view back through
+            // the seat), and to the sides and forwards a seated driver's reach
+            let (px, vx) = head_stop(px, vx, -HEAD_SIDE, HEAD_SIDE);
+            let (py, vy) = head_stop(py, vy, -HEAD_BACK, HEAD_FORWARD);
             self.head.x = px;
             self.head_vel.x = vx;
             self.head.y = py;

@@ -166,6 +166,8 @@ pub(crate) struct PerfState {
     pub(crate) log_state: crate::applog::LogState,
     /// Frames longer than 50 ms (stutters) and the worst frame, for the exit summary.
     pub(crate) spikes: u32,
+    /// When a stutter's stages were last written to the log without profiling.
+    pub(crate) stutter_logged: Option<Instant>,
     pub(crate) worst_ms: f32,
     /// The frame-rate governor's two-second window.
     /// Window seconds, frames, and time waiting on presentation/GPU in that window.
@@ -215,6 +217,7 @@ impl PerfState {
             fps_t,
             log_state: Default::default(),
             spikes: 0,
+            stutter_logged: None,
             worst_ms: 0.0,
             governor: (0.0, 0, 0.0),
             governor_low: 0,
@@ -297,6 +300,9 @@ pub(crate) struct ViewState {
     /// OMSI's pedestrian ("ego") view: the free camera walking at eye height on whatever
     /// people stand on (`view_set_ego`, F11).
     pub(crate) ego: bool,
+    /// The bus as the free camera rides with it (the keys handed to the bus in the free
+    /// view, #633): where it is drawn this frame, and where it was last frame.
+    pub(crate) free_ride: FreeRide,
     /// The player's flashlight is on (Alt+F, `flashlight` in keyboard.cfg's `[game]`): a lamp
     /// held at the eye that shines where the view looks, in every view.
     pub(crate) flashlight: bool,
@@ -392,6 +398,8 @@ pub(crate) struct InputState {
     pub(crate) headtrack_invert_last: Option<[bool; 6]>,
     /// Steering wheels, pedals, joysticks and gamepads (`Inputs/gamectrler.cfg`).
     pub(crate) controllers: Option<crate::controllers::Controllers>,
+    /// The cab wheel's shaking for a player without force feedback (#3555).
+    pub(crate) wheel_shake: crate::cab_wheel_shake::WheelShake,
     /// OMSI's mouse control (`toggel_mouse_ctrl`, O): the cursor's place steers (across) and
     /// works the pedals (up throttle, down brake).
     pub(crate) mouse_drive: bool,
@@ -480,6 +488,8 @@ pub(crate) struct MenuState {
     /// Original graphics values until the player confirms or cancels.
     pub(crate) graphics_before: Option<crate::game_lists::GraphicsBefore>,
     pub(crate) graphics_apply: Option<crate::game_lists::GraphicsApply>,
+    /// The resume-time confirmation popup over the pause menu: `Some(apply)` is its chosen button.
+    pub(crate) graphics_popup: Option<bool>,
     /// The open settings window's page titles, kept for a moment (asked every frame, see
     /// `game_lists::page_titles`).
     pub(crate) page_titles: std::cell::RefCell<crate::game_lists::TitlesCache>,
@@ -677,4 +687,17 @@ pub(crate) struct Pumping {
     pub(crate) from: f32,
     /// Who started it (the `service` event's `by`).
     pub(crate) by: &'static str,
+}
+
+/// A bus's place and heading.
+/// The bus (its `uid`, so a ride never carries over to another one), its place and heading.
+pub(crate) type BusPose = (u64, glam::DVec3, f64);
+
+/// The bus the free camera rides with (#633).
+#[derive(Default, Clone, Copy)]
+pub(crate) struct FreeRide {
+    /// Where the frame draws it (set while it stands at its drawn pose, taken by the ride).
+    pub(crate) drawn: Option<BusPose>,
+    /// Where it was last frame while the camera rode with it; None flying on its own.
+    pub(crate) last: Option<BusPose>,
 }

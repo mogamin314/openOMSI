@@ -954,7 +954,7 @@ impl Traffic {
             host.hof = b.hof.clone();
             b.timetable.install(&mut host, b.stops.first());
         }
-        // random paint scheme / advert (its variables there for the scripts' {init})
+        // random paint scheme / advert (its number there for the scripts' {init})
         let scheme = match scheme {
             Some(s) => s,
             None if ty.paint_schemes.is_empty() => None,
@@ -1011,8 +1011,14 @@ impl Traffic {
         }
         let (woken, timetable) = (id.is_some(), bus.is_some());
         let id = self.place_car(vehicle, kind, lane, s, ty, seed, scheme, id, speed, bus);
+        // (the road's caution from the first step, not only from the next frame's weather)
+        if let Some(environment) = &self.script_environment {
+            if let Some(car) = self.sim.cars.iter_mut().find(|c| c.id == id) {
+                car.state.caution = environment.caution();
+            }
+        }
         if kind == LaneKind::Street && !timetable && pop_stats::due() {
-            if let Some(c) = self.sim.cars.last() {
+            if let Some(c) = self.sim.cars.iter().find(|c| c.id == id) {
                 let at = if self.sim.initial { "initial" } else if woken { "wake" } else { "spawn" };
                 pop_stats::event(at, self.sim.time, c.vehicle.position, center, 0.0, &self.sim.cars);
             }

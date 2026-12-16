@@ -11,12 +11,15 @@ use hashbrown::HashMap;
 
 mod ai_state;
 mod chain_load;
+mod detour;
 mod extend;
 mod lane;
 mod lights;
 mod network;
 mod rail_points;
+mod stop_signs;
 pub use rail_points::{next_branch, settable_branches};
+pub use stop_signs::{is_stop_sign, mark_stop_signs};
 #[cfg(test)]
 mod extend_tests;
 mod walk_path;

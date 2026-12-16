@@ -227,12 +227,16 @@ pub struct TrafficSim {
     pub unsched_factor: f32,
     /// The options' `[AIMaxCountScheduled]` (0 = no limit).
     pub max_scheduled: u32,
-    /// The `ai_wait_timed_stops_only` setting (off by default): an early timetable bus waits
-    /// for its departure only at the stops the timetable times itself
-    /// (`bus_service::BusService::waits_here`). Off, it waits at every stop it serves, as in
-    /// Omsi.exe, where the 20 s check (0x7d9bdc) runs against every station's time, the ones
-    /// shared out by distance too (0x616afc -> 0x73b474).
-    pub timed_waits_only: bool,
+    /// Where an early timetable bus waits for its departure: the `ai_wait_timed_stops_only`
+    /// setting (`timed_only`, off by default: at every stop it serves, as Omsi.exe, where the
+    /// 20 s check 0x7d9bdc runs against every station's time) and the `ai_never_wait_early`
+    /// setting (`never`, #4557: at none on its way). See `bus_service::EarlyWaits`.
+    pub early_waits: bus_service::EarlyWaits,
+    /// The `ai_queue_styles` setting (#4680): each timetable bus driver waits for the berth
+    /// as long as their patience (`bus_service::queue_patience`), then serves the stop from
+    /// the queue. Off: as before, only right behind the bus at the berth or when the berth
+    /// is taken for long.
+    pub queue_styles: bool,
     /// The `ai_reaction` setting: a factor on every AI driver's reaction time (1.0: as
     /// `model::personality` draws it, about 0.8 s). Below 1.0 a queue pulls away closer
     /// together; `model::scale_reaction` keeps it from going under `PULL_OUT_WAIT`.
@@ -309,6 +313,11 @@ pub struct TrafficSim {
     pub player_signalling: f32,
     pub player_beam_on: f32,
     pub player_waved: f32,
+    /// The horns of the buses people drive, one stream for whoever answers them (the people
+    /// waiting at stops, the double-parked cars; fed by the app each step).
+    pub horns: crate::horn_events::HornEvents,
+    /// The cars a flash of the player's high beam let go, and how long ago (`waving::Thanks`).
+    pub thanks: waving::Thanks,
     /// The player's vehicle and the LAN players' as the junctions see them (`way_user_on`),
     /// as of this tick.
     pub way_users: Vec<WayUser>,

@@ -14,6 +14,7 @@
 mod admin;
 mod admin_panel;
 mod auto_announce;
+mod cab_wheel_shake;
 mod player_list;
 mod voice_chat;
 use omsi_platform::discord;
@@ -753,7 +754,7 @@ fn assemble_app(args: Args, settings: settings::Settings) -> App {
         gfx: GfxState {
             instance: None,
             bootstrap: None,
-            loading: omsi_loading::LoadingScreenController::new(omsi_cfg::folders::user_dir()).with_tip_translator(|tip| omsi_ui::tr(tip).into_owned()),
+            loading: omsi_loading::LoadingScreenController::new(omsi_cfg::folders::user_dir()).with_cache_dir(omsi_cfg::folders::cache_chosen()).with_tip_translator(|tip| omsi_ui::tr(tip).into_owned()),
             map_opening: None,
             session_build: None,
             surface: None,
@@ -836,6 +837,7 @@ fn assemble_app(args: Args, settings: settings::Settings) -> App {
             list_dirty: false,
             graphics_before: None,
             graphics_apply: None,
+            graphics_popup: None,
             page_titles: Default::default(),
             online_weather: Default::default(),
             chooser: None,
@@ -902,6 +904,7 @@ fn assemble_app(args: Args, settings: settings::Settings) -> App {
             view_fov: None,
             head_idle_hold: Default::default(),
             ego: false,
+            free_ride: Default::default(),
             flashlight: false,
             flashlight_aim: None,
             in_cab: false,
@@ -934,6 +937,7 @@ fn assemble_app(args: Args, settings: settings::Settings) -> App {
         started,
         view,
         input: InputState {
+            wheel_shake: Default::default(),
             cursor: (0.0, 0.0),
             window_focused: false,
             input_away: false,
