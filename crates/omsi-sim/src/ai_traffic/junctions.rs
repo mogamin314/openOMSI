@@ -40,10 +40,12 @@ pub fn goes_first(
     (t_mine, my_room, v, me): (f32, f32, f32, u64),
 ) -> bool {
     let (i_must_go, they_must_go) = (!stops_before(v, my_room), !stops_before(v_o, theirs));
-    if i_must_go != they_must_go && (t_j - t_mine).abs() <= 1.0 {
+    let lead = t_mine - t_j;
+    if i_must_go != they_must_go && lead.abs() <= 1.0 {
         return they_must_go;
     }
-    t_j < t_mine - 0.3 || ((t_j - t_mine).abs() <= 0.3 && id_o < me)
+    // Compare the same rounded difference for a win and a tie, in either direction.
+    lead > 0.3 || (lead.abs() <= 0.3 && id_o < me)
 }
 
 /// A car that rolled into the junction without a claim of its own (on this meeting place's
@@ -84,7 +86,8 @@ pub const IN_MEETING: f32 = 0.3;
 /// 14883 stood for three minutes, and the queues behind them with them, until both were
 /// taken off. Of two in it, one always goes.
 pub fn further_in(mine_in: f32, theirs_in: f32, me: u64, other: u64) -> bool {
-    mine_in >= -IN_MEETING && (mine_in > theirs_in + IN_MEETING || ((mine_in - theirs_in).abs() <= IN_MEETING && me > other))
+    let lead = mine_in - theirs_in;
+    mine_in >= -IN_MEETING && (lead > IN_MEETING || (lead.abs() <= IN_MEETING && me > other))
 }
 
 /// Distance (m) a driver at `v` m/s needs to stop with firm braking: what decides whether

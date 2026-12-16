@@ -1512,6 +1512,27 @@ fn a_driver_standing_at_his_line_can_still_stop() {
     assert!(goes_first((1.0, 8.0, 4.0, 9), (1.4, 0.6, 0.0, 1)));
 }
 
+/// 1.3f32 == 1.6f32 - 0.3, but 1.6f32 - 1.3 > 0.3: neither car used to yield here.
+#[test]
+fn earlier_car_wins_just_outside_the_rounded_tie_margin() {
+    for (a, b) in [(1, 2), (2, 1)] {
+        let earlier = (1.3, 20.0, 3.0, a);
+        let later = (1.6, 20.0, 3.0, b);
+        assert!(goes_first(earlier, later));
+        assert!(!goes_first(later, earlier));
+    }
+}
+
+/// 1.2f32 == 0.9f32 + 0.3, but 1.2f32 - 0.9 > 0.3: neither car used to win here.
+#[test]
+fn deeper_car_wins_just_outside_the_rounded_tie_margin() {
+    use super::junctions::further_in;
+    for (a, b) in [(1, 2), (2, 1)] {
+        assert!(further_in(1.2, 0.9, a, b));
+        assert!(!further_in(0.9, 1.2, b, a));
+    }
+}
+
 /// Of two cars both in a meeting place (each front no more than `IN_MEETING` short of it),
 /// exactly one goes on first, whatever their depths and numbers - two that both stopped in
 /// the last 0.3 m before it used to hold each other for good (Great Grundorf 2, lanes 14880
