@@ -46,6 +46,8 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // pass)
     let cell = u32(px.x & 3) + u32(px.y & 3) * 4u;
     var vis = 1.0;
+    // (0 where the surface is turned away from the sun: see `cs_denoise`)
+    var faces_sun = 1.0;
     if (p.sun.w > 0.0) {
         // (towards one of 16 points of the sun's disc, a pattern of 4 x 4 pixels the filter
         // averages: the shadow's edge softens with the distance to its caster, as the
@@ -65,6 +67,7 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Cut-out leaves are no casters here, so theirs still pass)
         let facing = dot(n, sd);
         let t0 = select(min(0.02 / max(facing, 0.04), 0.5), 0.0, facing < -0.1);
+        faces_sun = select(1.0, 0.0, dot(n, p.sun.xyz) < 0.0);
         vis = select(1.0, 0.0, ray_hit(RT_FORCE_OPAQUE | RT_FIRST_HIT, MASK_SHADOW, t0, 2000.0, o, sd).kind != RAY_QUERY_INTERSECTION_NONE);
         if (vis > 0.0) {
             // through a bus's or a car's window: tinted glass lets only part of it in
@@ -86,7 +89,7 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         // (a hit at the far end of the radius takes away less than one right beside it)
         ao += select(1.0, mix(0.35, 1.0, smoothstep(0.0, 1.0, h.t / p.proj.w)), h.t >= 0.0);
     }
-    textureStore(t_out, px, vec4<f32>(ao, lin, vis, 1.0));
+    textureStore(t_out, px, vec4<f32>(ao, lin, vis, faces_sun));
 }
 
 // A workgroup's pixels and a border of two round them, read once.
@@ -98,6 +101,13 @@ var<workgroup> tile: array<vec4<f32>, 144>;
 // edge kept a fixed 4 x 4 checker on the screen, which crawled over the surfaces as the
 // camera moved. The outer row and column on each side weigh a half: they are the same
 // pattern cells, and every one of the 16 counts exactly once.
+//
+// A surface turned away from the sun shades itself: that says nothing of the surfaces round
+// it, and the sun does not light it whatever its shadow. It counts for no pixel's shadow, and
+// its own pixels hold that of the surfaces nearest them: where the road meets a kerb's shaded
+// side, the part of the road in a pixel whose middle lies on the side reads that pixel (they
+// lie at one depth), took the side's shade, and the kerb's foot broke into steps that no
+// multisampling could smooth.
 @compute @workgroup_size(8, 8)
 fn cs_denoise(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let origin = vec2<i32>(wid.xy) * 8 - vec2<i32>(2);
@@ -129,10 +139,11 @@ fn cs_denoise(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
                 let w = select(1.0, 0.5, abs(i) == 2) * select(1.0, 0.5, abs(j) == 2);
                 ao += s.r * w;
                 aw += w;
-                sun += s.b * w;
-                sw += w;
+                let sun_w = s.a * select(exp(-f32(i * i + j * j)), w, c.a > 0.5);
+                sun += s.b * sun_w;
+                sw += sun_w;
             }
         }
     }
-    textureStore(t_out, px, vec4<f32>(ao / max(aw, 1e-4), c.g, sun / max(sw, 1e-4), 1.0));
+    textureStore(t_out, px, vec4<f32>(ao / max(aw, 1e-4), c.g, select(c.b, sun / sw, sw > 0.0), 1.0));
 }
