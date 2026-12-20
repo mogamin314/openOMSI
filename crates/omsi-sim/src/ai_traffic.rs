@@ -21,11 +21,14 @@ pub mod control;
 pub mod deadlock;
 pub mod density;
 pub mod dormant;
+pub mod double_park;
 pub mod emergency;
 #[cfg(test)]
 mod emergency_tests;
 pub mod fixed_step;
 pub mod foot_grid;
+#[cfg(test)]
+mod give_way_tests;
 pub mod horn;
 #[cfg(test)]
 mod junction_tests;
@@ -33,10 +36,14 @@ pub mod junctions;
 pub mod lateral;
 #[cfg(test)]
 mod lateral_tests;
+pub mod laws;
 pub mod light_paths;
 pub mod lights;
 #[cfg(test)]
 mod livery_tests;
+pub mod manners;
+#[cfg(test)]
+mod manners_tests;
 pub mod mirror;
 pub mod model;
 pub mod obstacles;
@@ -59,6 +66,7 @@ pub mod stats;
 #[cfg(test)]
 mod tests;
 pub mod tick;
+pub mod trolley_route;
 pub mod viewer;
 pub mod waving;
 
@@ -93,6 +101,9 @@ use viewer::*;
 /// bus's textures the first time it appears, which used to cost a frame of 100-200 ms
 /// each and a minute of stutter after loading Spandau.
 pub const AI_SCHEMES: usize = 4;
+
+/// The street population's neighbourhood radius at the default target (m).
+pub const BASE_SPAWN_RADIUS: f64 = 400.0;
 
 fn spread_schemes(n: usize, h: u64) -> Vec<usize> {
     let gcd = |mut a: usize, mut b: usize| {
@@ -133,6 +144,9 @@ pub struct TrafficSim {
     /// of a stop changes to a free neighbouring lane at once, instead of stopping and
     /// letting the bus out (OMSI's behaviour). Off by default.
     pub yield_out_lane_change: bool,
+    /// The rules of the map's country that OMSI's traffic does not keep
+    /// (`[openomsi_traffic]`); none by default.
+    pub laws: laws::TrafficLaws,
     /// Tiles whose lanes the network has (lanes stay once they are in).
     pub lane_tiles: hashbrown::HashSet<(i32, i32)>,
     /// Counts the times tiles brought their lanes: whoever resolved something against the
@@ -223,6 +237,9 @@ pub struct TrafficSim {
     pub first_passer: Option<(u64, f32)>,
     /// `[trafficdensity_road]` curve of the map: (hour, factor).
     pub density_curve: Vec<(f32, f32)>,
+    /// The player's multiplier over the map's traffic curve, with both endpoints at midnight.
+    /// Empty means the neutral factor of 1.
+    pub player_density_curve: Vec<(f32, f32)>,
     /// The options' `[AIUnschedFactor]`: the share of the random traffic.
     pub unsched_factor: f32,
     /// The options' `[AIMaxCountScheduled]` (0 = no limit).
@@ -313,9 +330,15 @@ pub struct TrafficSim {
     pub player_signalling: f32,
     pub player_beam_on: f32,
     pub player_waved: f32,
+    /// How often cars stop in the road with their hazards on (0 never, 1 the most;
+    /// `double_park`).
+    pub double_parking: f32,
     /// The horns of the buses people drive, one stream for whoever answers them (the people
-    /// waiting at stops, the double-parked cars; fed by the app each step).
+    /// waiting at stops, the double-parked cars; fed by the app each step), the last press
+    /// the cars have heard, and the presses this step's cars hear (`fixed_step`).
     pub horns: crate::horn_events::HornEvents,
+    pub horn_heard: u64,
+    pub honks_now: Vec<crate::horn_events::HornPress>,
     /// The cars a flash of the player's high beam let go, and how long ago (`waving::Thanks`).
     pub thanks: waving::Thanks,
     /// The player's vehicle and the LAN players' as the junctions see them (`way_user_on`),

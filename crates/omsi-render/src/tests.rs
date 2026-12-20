@@ -2182,6 +2182,7 @@ mod prepass_reach;
 mod rain_over_screens;
 mod rebuild;
 mod snow_track_field;
+mod sun_glow;
 mod transparency;
 mod van_interior;
 mod vanilla_lighting;

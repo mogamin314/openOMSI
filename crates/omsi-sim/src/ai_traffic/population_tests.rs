@@ -284,11 +284,8 @@ fn the_road_caps_the_cars_and_a_queue_takes_none() {
     assert_eq!(density::road_capacity(1000.0), 25);
     assert_eq!(density::road_capacity(8260.0), 207);
     assert_eq!(density::road_capacity(0.0), 0);
-    // one player: the cars further off count with the ones asked for; a LAN host's centre
-    // counts only its own
-    assert_eq!(density::capped_target(300, 4000.0, Some(40)), 140);
-    assert_eq!(density::capped_target(300, 4000.0, None), 100);
-    assert_eq!(density::capped_target(50, 8000.0, Some(10)), 50, "under the cap: as asked");
+    assert_eq!(density::capped_target(300, 4000.0), 100);
+    assert_eq!(density::capped_target(50, 8000.0), 50, "under the cap: as asked");
     let f = Fixture::new();
     let mut t = road(&f);
     let start = t.net.lanes[0].start();
@@ -302,4 +299,56 @@ fn the_road_caps_the_cars_and_a_queue_takes_none() {
     t.cars.iter_mut().find(|c| c.id == id).unwrap().stopped = admission::JAM_STOOD + 1.0;
     assert!(t.jammed_at(near));
     assert!(!t.jammed_at(far));
+}
+
+/// A dormant car that has got to a red light is not woken with its front at the line: the
+/// light no longer held it there and it drove into the junction on red (#4266). It wakes
+/// once the light lets it go; one further back wakes at once.
+#[test]
+fn a_dormant_car_is_not_woken_at_the_line_of_a_red_light() {
+    let f = Fixture::new();
+    let mut t = road(&f);
+    // (lane 0 runs into a junction lane behind a light 200 m on)
+    {
+        let mut tail = t.net.lanes[0].clone();
+        tail.points = tail
+            .points
+            .iter()
+            .map(|p| *p + DVec3::new(0.0, 1500.0, 0.0))
+            .collect();
+        tail.traffic_light = Some((0, 0));
+        t.net.lanes.push(tail);
+    }
+    let light_lane = t.net.lanes.len() - 1;
+    t.net.link(1.5);
+    t.net.build_grid();
+    t.net.compute_reach();
+    assert_eq!(t.net.lanes[0].next, vec![light_lane]);
+    t.lights
+        .push(TrafficLightController::new(vec![vec![(0, 1000.0)]], 1000.0));
+    let sleeper = |id: u64, s: f32| DormantCar {
+        id,
+        ty: f.ty.clone(),
+        kind: LaneKind::Street,
+        lane: 0,
+        s,
+        speed: 8.0,
+        seed: id,
+        scheme: None,
+        walk: id | 1,
+    };
+    t.dormant = vec![
+        sleeper(20, 1498.0),
+        sleeper(21, 1480.0),
+        sleeper(22, 1300.0),
+    ];
+    let woken = |t: &TrafficSim| -> Vec<u64> {
+        t.wake_requests(&[DVec3::new(0.0, 1400.0, 0.0)], 400.0)
+            .iter()
+            .filter_map(|r| r.dormant)
+            .collect()
+    };
+    assert_eq!(woken(&t), vec![22], "woken at or just before the red light");
+    t.lights[0].lights[0] = vec![(6, 1000.0)];
+    assert_eq!(woken(&t), vec![20, 21, 22], "the light let them go");
 }
