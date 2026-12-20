@@ -59,8 +59,12 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         // and laid stripes of shadow over every surface the sun grazes. It starts where it
         // has risen 2 cm above the surface: a few decimetres at the lowest suns, where a
         // caster that close throws a shadow longer than the gap anyway)
-        let rise = max(dot(n, sd), 0.04);
-        let t0 = min(0.02 / rise, 0.5);
+        // (a surface turned away from the sun starts at once and meets itself: started half
+        // a metre on, the ray from a kerb's shaded side came out above the kerb and called it
+        // sunlit, and the filter spread that as a bright seam over the shadow at its foot.
+        // Cut-out leaves are no casters here, so theirs still pass)
+        let facing = dot(n, sd);
+        let t0 = select(min(0.02 / max(facing, 0.04), 0.5), 0.0, facing < -0.1);
         vis = select(1.0, 0.0, ray_hit(RT_FORCE_OPAQUE | RT_FIRST_HIT, MASK_SHADOW, t0, 2000.0, o, sd).kind != RAY_QUERY_INTERSECTION_NONE);
         if (vis > 0.0) {
             // through a bus's or a car's window: tinted glass lets only part of it in

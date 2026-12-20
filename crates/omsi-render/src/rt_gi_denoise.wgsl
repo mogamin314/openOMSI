@@ -121,6 +121,12 @@ fn cs_gi_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(t_out, q, sum / wsum);
 }
 
+// How much a ray's surface (its packed normal) faces as the pixel's own does: 0 from about 60
+// degrees apart, 1 within 25.
+fn gi_facing(packed: vec2<f32>, n: vec3<f32>) -> f32 {
+    return smoothstep(0.5, 0.9, dot(oct_decode(packed), n));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_gi_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = vec2<i32>(gid.xy);
@@ -133,6 +139,7 @@ fn cs_gi_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let z = linear_depth(depth);
+    let n = depth_normal(px, world_pos((vec2<f32>(px) + vec2<f32>(0.5)) * p.size.zw, depth), depth);
     let size = vec2<i32>(textureDimensions(t_cur));
     let f = (vec2<f32>(px) - vec2<f32>(f32(GI_OFF))) / f32(GI_DIV);
     let b = vec2<i32>(floor(f));
@@ -142,8 +149,9 @@ fn cs_gi_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
     var wsum = 0.0;
     var best = vec4<f32>(0.0, 0.0, 0.0, -1.0);
     var best_d = tol * 3.0;
-    // (the four rays round the pixel, bilinear, those at its depth only; none: the nearest
-    // in depth of them, if near enough - an edge of a thin pole)
+    // (the four rays round the pixel, bilinear, those at its depth and facing its way only: a
+    // kerb's side, the road before it and the pavement behind it lie at one depth, and the
+    // side took their light in steps of the rays' grid)
     for (var j = 0; j <= 1; j++) {
         for (var i = 0; i <= 1; i++) {
             let s = clamp(b + vec2<i32>(i, j), vec2<i32>(0), size - vec2<i32>(1));
@@ -157,9 +165,32 @@ fn cs_gi_upsample(@builtin(global_invocation_id) gid: vec3<u32>) {
                 best_d = dz;
                 best = c;
             }
-            let w = (select(1.0 - fr.x, fr.x, i == 1) * select(1.0 - fr.y, fr.y, j == 1) + 1e-3) * (1.0 - smoothstep(0.0, tol, dz));
+            let w = (select(1.0 - fr.x, fr.x, i == 1) * select(1.0 - fr.y, fr.y, j == 1) + 1e-3) * (1.0 - smoothstep(0.0, tol, dz)) * gi_facing(ms.zw, n);
             sum += c * w;
             wsum += w;
+        }
+    }
+    // (none of the four: the ring of twelve round them - a side narrower than the grid is met
+    // by a ray only every few cells; none there either: the nearest in depth of the four, if
+    // near enough - an edge of a thin pole)
+    if (wsum <= 0.02) {
+        sum = vec4<f32>(0.0);
+        wsum = 0.0;
+        for (var j = -1; j <= 2; j++) {
+            for (var i = -1; i <= 2; i++) {
+                let s = b + vec2<i32>(i, j);
+                if (any(s < vec2<i32>(0)) || any(s >= size)) {
+                    continue;
+                }
+                let ms = textureLoad(t_meta, s, 0);
+                if (ms.x <= 0.0) {
+                    continue;
+                }
+                let o = vec2<f32>(f32(i), f32(j)) - fr;
+                let w = exp(-dot(o, o)) * (1.0 - smoothstep(0.0, tol * 2.0, abs(ms.x - z))) * gi_facing(ms.zw, n);
+                sum += textureLoad(t_cur, s, 0) * w;
+                wsum += w;
+            }
         }
     }
     var out = best;

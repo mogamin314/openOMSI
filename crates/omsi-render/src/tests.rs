@@ -2184,6 +2184,7 @@ mod rebuild;
 mod snow_track_field;
 mod sun_glow;
 mod transparency;
+mod kerb_edge;
 mod van_interior;
 mod vanilla_lighting;
 
