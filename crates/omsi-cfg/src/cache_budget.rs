@@ -149,11 +149,28 @@ fn temporary(path: &Path, kind: Kind) -> bool {
     }
 }
 
+/// Whether the file at `path` in the local cache is reclaimed only once everything else is
+/// gone: the launcher's index of the buses and maps (a few MB that take minutes to read
+/// again on a big installation), the driver's compiled pipelines and the translations.
+/// They are written when something in them changes and not when they are read, so by their
+/// time they were always among the oldest: a session's textures and map drawings pushed
+/// them out, and the launcher read every bus anew at the next start.
+fn kept_longest(root: &Path, path: &Path, kind: Kind) -> bool {
+    if kind != Kind::Local || path.parent() != Some(root) {
+        return false;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name == "content-index.json"
+        || (name.starts_with("pipelines-") && name.ends_with(".bin"))
+        || (name.starts_with("mt-") && name.ends_with(".json"))
+}
+
 pub fn usage(root: &Path, kind: Kind) -> Usage {
     scan(root, kind).0
 }
 
-/// Reclaim oldest eligible files to the soft budget, or zero on a *confirmed* manual clear.
+/// Reclaim oldest eligible files to the soft budget, or zero on a *confirmed* manual clear;
+/// the ones of [`kept_longest`] after all others.
 /// Must only be called when no game is actively using this cache, or after a LAN session
 /// has unmounted its store. In-use/young LAN files are never touched. The caller decides
 /// when it is safe; for a large session, exceeding the limit is explicitly allowed.
@@ -163,7 +180,7 @@ pub fn trim(root: &Path, kind: Kind, budget: u64) -> Usage {
         return usage;
     }
     candidates.retain(|c| c.eligible);
-    candidates.sort_by_key(|c| c.modified);
+    candidates.sort_by_key(|c| (kept_longest(root, &c.path, kind), c.modified));
     for item in candidates {
         if usage.bytes <= budget {
             break;
@@ -232,6 +249,42 @@ mod tests {
         assert_eq!(result.freed, 12);
         assert!(!old.exists() && fresh.exists() && base.join("settings.cfg").exists());
         let _ = fs::remove_dir_all(base);
+    }
+
+    /// The index of the buses is written once and read at every start: older than any
+    /// texture of the last session, it went first, and every bus was read again.
+    #[test]
+    fn local_cache_keeps_the_content_index_longest() {
+        let cache = temp("index");
+        fs::create_dir_all(cache.join("textures")).unwrap();
+        fs::create_dir_all(cache.join("mapgen")).unwrap();
+        let index = cache.join("content-index.json");
+        let pipelines = cache.join("pipelines-vulkan-1002-7550.bin");
+        let words = cache.join("mt-ja.json");
+        let map = cache.join("mapgen").join("Map.bin");
+        let texture = cache.join("textures").join("new.tex");
+        // (a file of that name further down is not the index)
+        let other = cache.join("mapgen").join("content-index.json");
+        for (path, secs) in [
+            (&index, 90_000),
+            (&pipelines, 80_000),
+            (&words, 70_000),
+            (&other, 7200),
+            (&map, 3600),
+            (&texture, 60),
+        ] {
+            fs::write(path, [1; 10]).unwrap();
+            age(path, secs);
+        }
+        assert_eq!(trim(&cache, Kind::Local, 40).freed, 20);
+        assert!(!other.exists() && !map.exists() && texture.exists());
+        assert_eq!(trim(&cache, Kind::Local, 30).freed, 10);
+        assert!(!texture.exists());
+        assert!(index.exists() && pipelines.exists() && words.exists());
+        // the player's own "clear" still takes everything
+        assert_eq!(trim(&cache, Kind::Local, 0).bytes, 0);
+        assert!(!index.exists());
+        let _ = fs::remove_dir_all(cache);
     }
 
     #[test]
