@@ -188,6 +188,7 @@ pub(super) fn material_extra(
         night_alpha: false,
         rain_film: false,
         roof_hatch: false,
+        texture_rain: false,
         water: false,
         display: false,
         screen: false,

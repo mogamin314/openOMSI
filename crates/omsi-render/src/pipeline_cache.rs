@@ -18,6 +18,7 @@ struct Slot {
     path: PathBuf,
     /// When the cache was last written (or opened): see `get`.
     written: Instant,
+    checkpoint: Duration,
     /// Digest of what the file holds, as read at `open` or as last written by this run. `save`
     /// writes when the driver's data differs from it - not when only its size does, which says
     /// nothing: a recompiled pipeline can change a blob and leave its length alone.
@@ -26,12 +27,28 @@ struct Slot {
 
 /// How often the cache is written while pipelines are being made (see `get`).
 const CHECKPOINT: Duration = Duration::from_secs(2);
+/// The same once the renderer stands: the later sets are made beside the running game, and each
+/// write is the whole cache, tens of MB.
+const LATER_CHECKPOINT: Duration = Duration::from_secs(15);
 
 /// The cache of the device last opened (one game renderer at a time; a device opened again after
 /// a fallback, or a second renderer, replaces it - the other one's pipelines are made without).
 /// (Devices compare with their instance since the fork's oo/device-eq: two instances' devices
 /// had the same ids, and a test's device took another's cache, "PipelineCache does not exist".)
-static SLOT: Mutex<Option<Slot>> = Mutex::new(None);
+static SLOTS: Mutex<Slots> = Mutex::new(Slots([None, None]));
+
+/// The window's renderer and one without a window: the phone's launcher keeps its preview while
+/// the game is driven, and with one place for both the game's later shaders were never kept.
+struct Slots([Option<Slot>; 2]);
+
+impl Slots {
+    fn of(&mut self, device: &wgpu::Device) -> Option<usize> {
+        self.0
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|s| &s.device == device))
+    }
+
+}
 
 /// Whether to ask the device for the feature.
 pub(crate) fn wanted(adapter: &wgpu::Adapter) -> wgpu::Features {
@@ -56,8 +73,9 @@ fn file_name(backend: wgpu::Backend, vendor: u32, device: u32) -> String {
 }
 
 /// Open the cache of a device made with [`wanted`]'s feature, from last run's file.
-pub(crate) fn open(device: &wgpu::Device, info: &wgpu::AdapterInfo) {
-    let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+pub(crate) fn open(device: &wgpu::Device, info: &wgpu::AdapterInfo, window: bool) {
+    let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = &mut slots.0[usize::from(!window)];
     *slot = None;
     if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
         return;
@@ -93,6 +111,7 @@ pub(crate) fn open(device: &wgpu::Device, info: &wgpu::AdapterInfo) {
         cache,
         path,
         written: Instant::now(),
+        checkpoint: CHECKPOINT,
         on_disk,
     });
 }
@@ -103,13 +122,14 @@ pub(crate) fn open(device: &wgpu::Device, info: &wgpu::AdapterInfo) {
 /// hang, #1708) nothing of it was kept - the cache was written only once every pipeline was
 /// there, and each start began from nothing again.
 pub(crate) fn get(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
-    let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-    let s = slot.as_mut().filter(|s| &s.device == device)?;
+    let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let i = slots.of(device)?;
+    let s = slots.0[i].as_mut()?;
     let cache = s.cache.clone();
-    if s.written.elapsed() >= CHECKPOINT {
+    if s.written.elapsed() >= s.checkpoint {
         s.written = Instant::now();
-        drop(slot);
-        save_in_background();
+        drop(slots);
+        save_in_background(i);
     }
     Some(cache)
 }
@@ -118,7 +138,7 @@ pub(crate) fn get(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
 /// from the driver, summing and writing it held the frame that made a late pipeline 70 ms
 /// (once in every drive, some ten seconds after the start). One at a time; a checkpoint asked
 /// for while one is being written is left to the next.
-fn save_in_background() {
+fn save_in_background(i: usize) {
     static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering;
     if BUSY.swap(true, Ordering::AcqRel) {
@@ -126,44 +146,61 @@ fn save_in_background() {
     }
     let started = std::thread::Builder::new()
         .name("pipeline cache".into())
-        .spawn(|| {
-            save();
+        .spawn(move || {
+            write_slot(i);
             BUSY.store(false, Ordering::Release);
         });
     if started.is_err() {
         BUSY.store(false, Ordering::Release);
-        save();
+        write_slot(i);
     }
 }
 
 /// Write the cache to its file (after the pipelines were made, and at the end of the game, for
 /// the ones made later: puddles, Enhanced+). Nothing happens without a cache.
 pub fn save() {
+    for i in 0..2 {
+        if let Some(s) = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).0[i].as_mut() {
+            s.checkpoint = LATER_CHECKPOINT;
+        }
+        write_slot(i);
+    }
+}
+
+/// Write slot `i`'s cache, unless the other one, which shares its file, holds more. The slots
+/// are held only to look: a pipeline made meanwhile must not wait for the driver or the file.
+fn write_slot(i: usize) {
     // (one writer at a time: the temporary file is the process's own, and a background
     // checkpoint may still be writing when the game ends)
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    // the slot is held only to look: a pipeline made meanwhile must not wait for the file
-    let (cache, path, mut on_disk) = {
-        let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(s) = slot.as_mut() else { return };
+    let (cache, path, mut on_disk, other) = {
+        let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        let other = slots.0[1 - i].as_ref().map(|o| (o.path.clone(), o.cache.clone()));
+        let Some(s) = slots.0[i].as_mut() else { return };
         s.written = Instant::now();
-        (s.cache.clone(), s.path.clone(), s.on_disk)
+        (s.cache.clone(), s.path.clone(), s.on_disk, other)
     };
+    let other = other
+        .filter(|o| o.0 == path)
+        .and_then(|o| o.1.get_data())
+        .map_or(0, |d| d.len());
+    write(&cache, &path, &mut on_disk, other);
+    let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = slots.0[i].as_mut().filter(|s| s.path == path) {
+        s.on_disk = on_disk;
+    }
+}
+
+fn write(cache: &wgpu::PipelineCache, path: &Path, on_disk: &mut Option<u64>, other: usize) {
     let Some(data) = cache.get_data() else {
         return;
     };
-    if data.is_empty() {
+    if data.is_empty() || data.len() < other {
         return;
     }
-    match write_if_changed(&path, &data, &mut on_disk) {
-        Ok(true) => {
-            log::info!("pipeline cache saved: {} KB", data.len() / 1024);
-            let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(s) = slot.as_mut().filter(|s| s.path == path) {
-                s.on_disk = on_disk;
-            }
-        }
+    match write_if_changed(path, &data, on_disk) {
+        Ok(true) => log::info!("pipeline cache saved: {} KB", data.len() / 1024),
         Ok(false) => {}
         Err(e) => log::warn!("pipeline cache not saved to {}: {e}", path.display()),
     }
@@ -235,9 +272,9 @@ fn remove_stale_temporaries(path: &Path) {
 
 /// Forget `device`'s cache (the device is lost or failed to make the renderer).
 pub(crate) fn close(device: &wgpu::Device) {
-    let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.as_ref().is_some_and(|s| &s.device == device) {
-        *slot = None;
+    let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = slots.of(device) {
+        slots.0[i] = None;
     }
 }
 
@@ -372,6 +409,50 @@ mod tests {
             ]
         );
         assert!(file.exists());
+    }
+
+    /// Skipped on an adapter without the feature.
+    #[test]
+    fn the_preview_and_the_game_keep_a_cache_each() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        if super::wanted(&adapter).is_empty() {
+            return;
+        }
+        let dir = Dir::new("two-devices");
+        let path = dir.0.join("p.bin");
+        let slot = || {
+            let (device, _) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: super::wanted(&adapter),
+                ..Default::default()
+            }))
+            .expect("device");
+            // SAFETY: no data
+            let cache = unsafe {
+                device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: None,
+                    data: None,
+                    fallback: true,
+                })
+            };
+            Slot {
+                device,
+                cache,
+                path: path.clone(),
+                written: Instant::now(),
+                checkpoint: CHECKPOINT,
+                on_disk: None,
+            }
+        };
+        let (game, preview) = (slot(), slot());
+        let (a, b) = (game.device.clone(), preview.device.clone());
+        let mut slots = Slots([Some(game), Some(preview)]);
+        assert_eq!((slots.of(&a), slots.of(&b)), (Some(0), Some(1)));
+        let s = slots.0[1].as_mut().unwrap();
+        super::write(&s.cache, &s.path, &mut s.on_disk, usize::MAX);
+        assert!(!path.exists(), "the fuller cache of the other stays");
     }
 
     #[test]

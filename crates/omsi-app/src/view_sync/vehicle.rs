@@ -315,8 +315,8 @@ pub(crate) fn sync_materials(
         // slot's list and its own after it, so a powered display whose item swaps the night
         // map keeps the picture the slot's string put on it, not the model's stand-in.
         let mut changed = !v.free.is_empty() && v.free_lights != Some(mask);
-        // (a picture still being read: the slot keeps the materials it has until they are all
-        // there, see `FreeTex::picture_at_hand`)
+        // (a first picture still being read: the slot keeps the materials it has until they are
+        // all there, see `FreeTex::read_first`)
         let mut waiting = false;
         for f in &mut v.free {
             // (the string read in place and compared with the name it had last time: the
@@ -331,6 +331,10 @@ pub(crate) fn sync_materials(
                 continue;
             }
             let name = current.to_ascii_lowercase();
+            if f.waits_for(&name) {
+                waiting |= f.current.is_none();
+                continue;
+            }
             if !f.pictures.contains_key(&name) {
                 let dirs: Vec<&Path> = f.dirs.iter().map(|p| p.as_path()).collect();
                 let found = if let Some(remote) = f.remote {
@@ -346,7 +350,10 @@ pub(crate) fn sync_materials(
                             current
                         );
                     }
-                    if resolved.as_ref().is_some_and(|p| !f.picture_at_hand(p)) {
+                    if resolved.as_ref().is_some_and(|p| f.read_ahead(&name, p)) {
+                        continue;
+                    }
+                    if resolved.as_ref().is_some_and(|p| f.read_first(&name, p)) {
                         waiting = true;
                         continue;
                     }

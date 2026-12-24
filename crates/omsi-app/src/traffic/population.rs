@@ -440,6 +440,7 @@ impl Traffic {
         let far = self.sim.spawn_radius * DESPAWN_FACTOR;
         let stats_from = pop_stats::due().then(std::time::Instant::now);
         let (mut removed_gone, mut removed_far, mut removed_unloaded) = (0usize, 0usize, 0usize);
+        self.send_police(world);
         self.advance_dormant();
         // the cars somebody stands behind
         let queued: std::collections::HashSet<u64> = self
@@ -509,7 +510,7 @@ impl Traffic {
             let loose = c.body.is_loose();
             let remove = if unloaded {
                 true
-            } else if loose {
+            } else if loose || self.sim.police.on_call(c.id) {
                 false
             } else if at_edge {
                 // (its trip comes back with the tiles; kept until nobody saw it, a bus stood
@@ -677,13 +678,17 @@ impl Traffic {
         // ... but never more than the streets there carry and keep moving (per metre of
         // lane: the count of lanes, which junctions multiply, asked for up to 4 times as
         // many in a town centre)
-        let wanted =
-            (self.sim.target as f32 * density * road_scale(&near_density, self.sim.spawn_radius))
-                .round() as usize;
+        // (the jam around this player only: each LAN player's share has its own)
+        let wanted = (self.sim.target as f32
+            * density
+            * road_scale(&near_density, self.sim.spawn_radius)
+            * self.sim.congestion_scale_at(center, self.sim.spawn_radius))
+        .round()
+        .max(0.0) as usize;
         let street_target = self.road_capped(center, wanted);
         // the cars that come into range again, where they have got to
         let dormant_before = self.sim.dormant.len();
-        self.wake_dormant(world, center, street_target);
+        self.wake_dormant(world, center);
         let woken = dormant_before - self.sim.dormant.len();
         // the whole map's population: as dense as around the player, on every street the
         // map has shown so far (sleeping where the player is not)
@@ -700,7 +705,7 @@ impl Traffic {
             }
             self.populate_kind(world, center, kind, target);
         }
-        self.populate_lan_centers(world, center, street_target);
+        self.populate_lan_centers(world, center);
         if let Some(t0) = stats_from {
             let row = pop_stats::Row {
                 time: self.sim.time as f64,
@@ -903,6 +908,12 @@ impl Traffic {
             let jam_check = !omsi_cfg::flags::OMSI_NO_ROAD_CAPACITY.is_set();
             let mut admission = std::mem::take(&mut self.sim.admission);
             let mut types: HashMap<u64, Arc<VehicleType>> = HashMap::new();
+            // (the lanes' cars counted once for the pass, those admitted in it added)
+            let mut occupied = if kind == LaneKind::Street {
+                self.sim.lane_populations()
+            } else {
+                Vec::new()
+            };
             let admitted = admission.pass_for(Some(class), now, host, &mut budgets, |r| {
                 // nobody may see it appear (the first population is the world as it loads)
                 if kind == LaneKind::Street
@@ -911,6 +922,13 @@ impl Traffic {
                     && !self.may_appear(world, r.pos)
                 {
                     return Verdict::Retry(Retry::Visible);
+                }
+                if kind == LaneKind::Street
+                    && !self
+                        .sim
+                        .lane_has_room(r.lane, occupied.get(r.lane).copied().unwrap_or(0))
+                {
+                    return Verdict::Deny(Denial::LaneFull);
                 }
                 // nor where something stands, or drives up so close it would have to brake hard
                 if !self.sim.spawn_gap(r.pos) {
@@ -933,6 +951,9 @@ impl Traffic {
                     return Verdict::Retry(Retry::NoGap);
                 }
                 types.insert(r.ticket, ty);
+                if let Some(n) = occupied.get_mut(r.lane) {
+                    *n += 1;
+                }
                 Verdict::Admit
             });
             self.sim.admission = admission;
@@ -962,7 +983,7 @@ impl Traffic {
         omsi_sim::ai_traffic::density::capped_target(wanted, metres)
     }
 
-    fn far_off(&self, p: DVec3) -> bool {
+    pub(super) fn far_off(&self, p: DVec3) -> bool {
         self.sim
             .nearest_eye(p)
             .is_none_or(|d| d > omsi_sim::ai_traffic::viewer::NEAR_HIDE)
@@ -973,7 +994,7 @@ impl Traffic {
     /// number asked for around each centre they have come near (the player's, and
     /// every other LAN player's apart from the others); one whose ground is not
     /// loaded stays asleep, and none wakes onto another (`admission::decide_batch`).
-    pub(super) fn wake_dormant(&mut self, world: &World, center: DVec3, target: usize) {
+    pub(super) fn wake_dormant(&mut self, world: &World, center: DVec3) {
         if self.sim.dormant.is_empty() || self.sim.mirror {
             return;
         }
@@ -1004,8 +1025,10 @@ impl Traffic {
                 .collect();
             let center_target = (self.sim.target as f32
                 * self.street_density()
-                * road_scale(&near_density, self.sim.spawn_radius))
-            .round() as usize;
+                * road_scale(&near_density, self.sim.spawn_radius)
+                * self.sim.congestion_scale_at(c, self.sim.spawn_radius))
+            .round()
+            .max(0.0) as usize;
             // (and no more than the road round that centre carries)
             let center_target = self.road_capped(c, center_target);
             // (those that gave up and still stand on the road count, see `populate_kind`)
@@ -1025,10 +1048,19 @@ impl Traffic {
             let requests = self.sim.wake_requests(&[c], self.sim.spawn_radius);
             let mut budgets = Budgets::default();
             budgets.set(Class::Dormant, Some(budget));
+            // (a woken car is counted on its lane already: the lane may be full, not over)
+            let populations = self.sim.lane_populations();
             let verdicts = decide_batch(&requests, &mut budgets, |r| {
                 let p = r.pos;
                 if !world.has_ground(p.x, p.y) {
                     return Verdict::Deny(Denial::NoGround);
+                }
+                if !self
+                    .sim
+                    .lane_capacity(r.lane)
+                    .is_some_and(|cap| populations.get(r.lane).copied().unwrap_or(0) <= cap)
+                {
+                    return Verdict::Deny(Denial::LaneFull);
                 }
                 // (as a new car: never close by, where the mirrors and a turn of the head see
                 // it - woken out of the picture 30-60 m from the bus, a car came into being in
@@ -1100,6 +1132,14 @@ impl Traffic {
             host.hof = b.hof.clone();
             b.timetable.install(&mut host, b.stops.first());
         }
+        // (a bus of the random traffic: a depot file for its displays, #3631)
+        let traffic_hof = bus
+            .is_none()
+            .then(|| self.traffic_bus_hof(world, &ty))
+            .flatten();
+        if traffic_hof.is_some() {
+            host.hof = traffic_hof.clone();
+        }
         // random paint scheme / advert (its number there for the scripts' {init})
         let scheme = match scheme {
             Some(s) => s,
@@ -1138,7 +1178,7 @@ impl Traffic {
         // (its renders, and those of the parts its `[couple_back]` chain couples to it, are
         // made by the view: `TrafficEvent::Spawned`)
         let (body_ty, trailers) = (ty.clone(), self.attach_trailers(&mut vehicle, scheme));
-        if !ty.model.text_textures.is_empty() || bus.is_some() {
+        if !ty.model.text_textures.is_empty() || bus.is_some() || traffic_hof.is_some() {
             vehicle.init_text_textures(&mut world.fonts.lock(), &|p| {
                 omsi_texture::decode_file(p)
                     .ok()
@@ -1157,6 +1197,9 @@ impl Traffic {
         }
         let (woken, timetable) = (id.is_some(), bus.is_some());
         let id = self.place_car(vehicle, kind, lane, s, ty, seed, scheme, id, speed, bus);
+        if let Some(h) = &traffic_hof {
+            self.show_service_trip(id, h);
+        }
         // (the road's caution from the first step, not only from the next frame's weather)
         if let Some(environment) = &self.script_environment {
             if let Some(car) = self.sim.cars.iter_mut().find(|c| c.id == id) {
@@ -1305,7 +1348,7 @@ impl Traffic {
 
     /// Street traffic around the other players of a LAN session too (host): each of them
     /// gets its own density-scaled share of cars where no other player's share lies already.
-    pub(super) fn populate_lan_centers(&mut self, world: &World, center: DVec3, target: usize) {
+    pub(super) fn populate_lan_centers(&mut self, world: &World, center: DVec3) {
         let density = self.street_density();
         let centers = self.sim.lan_centers.clone();
         let mut done = vec![center];
@@ -1341,8 +1384,10 @@ impl Traffic {
                 .collect();
             let center_target = (self.sim.target as f32
                 * density
-                * road_scale(&near_density, self.sim.spawn_radius))
-            .round() as usize;
+                * road_scale(&near_density, self.sim.spawn_radius)
+                * self.sim.congestion_scale_at(c, self.sim.spawn_radius))
+            .round()
+            .max(0.0) as usize;
             self.sim.count_near = Some((c, self.sim.spawn_radius));
             // (as many as the road round that player carries, not the host's)
             let center_target = self.road_capped(c, center_target);
