@@ -421,3 +421,47 @@ fn another_vehicles_new_picture_is_read_beside_the_frame() {
     }
     assert!(free.load_picture(&renderer, &mut scene, missing).is_none());
 }
+
+/// A bus coming into view asks for all its displays' first pictures at once: they are read
+/// beside the frame as well, but not the player's own, nor one that is loaded already.
+#[test]
+fn another_vehicles_first_picture_is_read_beside_the_frame() {
+    let (fixture, world) = Fixture::world();
+    let renderer = renderer();
+    let mut scene = renderer.new_scene();
+    let first = fixture.picture("first.png", 32);
+    let mut free = world.free_texture_slot("sign".into(), None, true, 1, &[]);
+    free.read_first("first.png", &first);
+    let start = std::time::Instant::now();
+    while free.waits_for("first.png") {
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!free.read_first("first.png", &first));
+    // read already: the file is not needed any more
+    let copy = std::fs::read(&first).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    let id = free.load_picture(&renderer, &mut scene, first.clone());
+    assert_eq!(scene.texture_size_of(id.unwrap()), Some((32, 32)));
+    std::fs::write(&first, copy).unwrap();
+
+    let mut second = world.free_texture_slot("sign".into(), None, true, 1, &[]);
+    assert!(!second.read_first("first.png", &first), "loaded for another vehicle");
+    assert!(second.reading.is_none());
+
+    // a file that cannot be read ends the wait too
+    let missing = fixture.0.join("missing.png");
+    second.read_first("missing.png", &missing);
+    while second.waits_for("missing.png") {
+        assert!(start.elapsed().as_secs() < 20);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!second.read_first("missing.png", &missing));
+    assert!(second.load_picture(&renderer, &mut scene, missing).is_none());
+
+    let own = fixture.picture("own.png", 32);
+    let mut player = world.free_texture_slot("sign".into(), None, true, 1, &[]);
+    player.is_player = true;
+    assert!(!player.read_first("own.png", &own));
+    assert!(player.reading.is_none());
+}
