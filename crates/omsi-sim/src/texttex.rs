@@ -386,8 +386,8 @@ impl FontLibrary {
 fn index_fonts(dirs: Vec<PathBuf>) -> Vec<Font> {
     let mut pending: VecDeque<_> = dirs.into_iter().map(|dir| (dir, String::new())).collect();
     let mut seen_files = HashSet::new();
-    let mut by_name: HashMap<String, usize> = HashMap::new();
-    let mut fonts = Vec::new();
+    let mut files: Vec<(usize, PathBuf)> = Vec::new();
+    let mut folder = 0;
     while let Some((dir, relative)) = pending.pop_front() {
         let mut entries = omsi_cfg::vfs::list_dir(&dir).unwrap_or_default();
         entries.retain(|(name, is_dir)| {
@@ -400,7 +400,7 @@ fn index_fonts(dirs: Vec<PathBuf>) -> Vec<Font> {
         entries.sort_by(|(a, _), (b, _)| {
             omsi_cfg::collate::cmp_as_listed(&a.to_string_lossy(), &b.to_string_lossy())
         });
-        let first_in_dir = fonts.len();
+        folder += 1;
         for (name, is_dir) in entries {
             let path = dir.join(&name);
             let relative = format!("{relative}{}", omsi_cfg::name_key(&name.to_string_lossy()));
@@ -410,24 +410,33 @@ fn index_fonts(dirs: Vec<PathBuf>) -> Vec<Font> {
                 }
             } else if seen_files.insert(relative) {
                 // A higher-priority file at the same relative path hides the lower one.
-                match Font::load_all(&path) {
-                    Err(e) => log::warn!("font file {} not read: {e:#}", path.display()),
-                    Ok(list) => {
-                        for font in list {
-                            let name = font.name.trim().to_ascii_lowercase();
-                            match by_name.entry(name) {
-                                hashbrown::hash_map::Entry::Occupied(entry) => {
-                                    let i = *entry.get();
-                                    // Prefer the fuller edited copy only within one directory.
-                                    if i >= first_in_dir && same_bitmap_fuller(&fonts[i], &font) {
-                                        fonts[i] = font;
-                                    }
-                                }
-                                hashbrown::hash_map::Entry::Vacant(entry) => {
-                                    entry.insert(fonts.len());
-                                    fonts.push(font);
-                                }
+                files.push((folder, path));
+            }
+        }
+    }
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut fonts: Vec<Font> = Vec::new();
+    let (mut folder, mut first_in_dir) = (0, 0);
+    for ((of, path), read) in files.iter().zip(read_fonts(&files)) {
+        if *of != folder {
+            (folder, first_in_dir) = (*of, fonts.len());
+        }
+        match read {
+            Err(e) => log::warn!("font file {} not read: {e:#}", path.display()),
+            Ok(list) => {
+                for font in list {
+                    let name = font.name.trim().to_ascii_lowercase();
+                    match by_name.entry(name) {
+                        hashbrown::hash_map::Entry::Occupied(entry) => {
+                            let i = *entry.get();
+                            // Prefer the fuller edited copy only within one directory.
+                            if i >= first_in_dir && same_bitmap_fuller(&fonts[i], &font) {
+                                fonts[i] = font;
                             }
+                        }
+                        hashbrown::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(fonts.len());
+                            fonts.push(font);
                         }
                     }
                 }
@@ -435,6 +444,32 @@ fn index_fonts(dirs: Vec<PathBuf>) -> Vec<Font> {
         }
     }
     fonts
+}
+
+/// The fonts of each file, in the order of `files`. Read by several threads: on a hard disk
+/// busy with something else each of some four thousand files waited 0.2 s for its turn.
+/// Threads of its own, not rayon's: the caller holds the library's lock, and a rayon worker
+/// waiting here could take up a job that wants the same lock.
+fn read_fonts(files: &[(usize, PathBuf)]) -> Vec<Result<Vec<Font>, omsi_cfg::CfgError>> {
+    const READERS: usize = 16;
+    let part = files.len().div_ceil(READERS).max(32);
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = files
+            .chunks(part)
+            .map(|files| {
+                scope.spawn(move || {
+                    files
+                        .iter()
+                        .map(|(_, path)| Font::load_all(path))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    })
 }
 
 /// Skip directory links and Windows junctions so the walk stays inside the font tree.
@@ -667,6 +702,25 @@ mod tests {
             ["Original", "Other", "Replacement"]
         );
         assert_eq!(fonts[0].path, stock.join("stock.oft"));
+    }
+
+    #[test]
+    fn many_fonts_read_at_once_keep_the_folders_order() {
+        let root = std::env::temp_dir().join(format!("openomsi-font-many-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..150 {
+            // (each second file names the font of the one before it: the first one counts)
+            let text = format!("[newfont]\nFont {}\n{i}.bmp\n{i}.bmp\n8\n0\n", i / 2);
+            std::fs::write(root.join(format!("{i:03}.oft")), text).unwrap();
+        }
+        let fonts = index_fonts(vec![root.clone()]);
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(fonts.len(), 75);
+        for (i, font) in fonts.iter().enumerate() {
+            assert_eq!(font.name, format!("Font {i}"));
+            assert_eq!(font.bitmap, format!("{}.bmp", i * 2));
+        }
     }
 
     fn bitmap_font(name: &str, folder: &str) -> Font {
