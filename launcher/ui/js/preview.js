@@ -20,6 +20,12 @@ async function frame(args) {
   return { head, jpeg };
 }
 
+/** Whether a picture that did not come is asked for again: its helper was still at work when the
+ * wait ran out (`waited` ms). One that ended answers at once and is not started over and over. */
+export function askAgain(error, waited, tries) {
+  return /did not answer/.test(error?.message || '') && waited > 5000 && tries < 10;
+}
+
 const VIEWS = [['outside', 'Outside view', 'bus'], ['passenger', 'Passenger view', 'users'], ['driver', "Driver's view", 'person']];
 
 export function BusPreview({ look, class: cls = '' }) {
@@ -57,10 +63,13 @@ export function BusPreview({ look, class: cls = '' }) {
     let seq = 0;
     let shown = 0;
     let slotWake = null;
+    let late = 0;
     const settle = async (args, mine) => {
       let more = false;
+      const asked = performance.now();
       try {
         const { head, jpeg } = await frame(args);
+        late = 0;
         if (!st.alive) return;
         if (jpeg && canvas.current && mine > shown) {
           const bmp = await createImageBitmap(jpeg);
@@ -82,8 +91,11 @@ export function BusPreview({ look, class: cls = '' }) {
         more = head.ok !== false && !head.failed && (head.busy || head.moving || !head.picture);
         // (the sharp picture after the soft ones of a turn, once the last of them is in)
         if (!more && args.soft && !st.dragging && mine === seq) st.force = true;
-      } catch {
-        setState('failed');
+      } catch (e) {
+        more = askAgain(e, performance.now() - asked, late++);
+        setState(more ? 'loading' : 'failed');
+        // (the picture may have gone out with the answer nobody waited for)
+        if (more) st.force = true;
       } finally {
         inflight--;
         st.more = more;
@@ -143,7 +155,8 @@ export function BusPreview({ look, class: cls = '' }) {
   const key = JSON.stringify(look);
   useEffect(() => {
     if (!look?.bus) return;
-    call('preview_look', look).then(() => wake(true));
+    // (a late answer changes nothing: the helper has the request and shows the bus)
+    call('preview_look', look).catch(() => {}).then(() => wake(true));
   }, [key]);
 
   const last = useRef(null);

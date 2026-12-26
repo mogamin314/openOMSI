@@ -204,6 +204,12 @@ pub(super) fn clear_placing_mark() {
     let _ = std::fs::remove_file(placing_mark());
 }
 
+fn decode_font(file: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    omsi_texture::decode_file(file)
+        .ok()
+        .map(|i| (i.width, i.height, i.rgba))
+}
+
 fn args_for(look: &Look) -> Args {
     let mut v = vec![
         "omsi".to_string(),
@@ -558,6 +564,14 @@ impl Showroom {
                 for t in &vehicle.trailers {
                     prefetch.prefetch_wide(&t.ty, scheme.filter(|i| *i < t.ty.paint_schemes.len()));
                 }
+                // The first font asked for reads every file of the Fonts folders: thousands,
+                // half a minute from a hard disk after a start of the computer. In `place` the
+                // launcher's requests waited for it and the preview was given up.
+                for t in std::iter::once(&vt).chain(vehicle.trailers.iter().map(|t| &t.ty)) {
+                    for text in &t.model.text_textures {
+                        world.fonts.lock().get(&text.font, &decode_font);
+                    }
+                }
                 Ok(Ready {
                     look: l2,
                     world,
@@ -607,17 +621,9 @@ impl Showroom {
                 )
             })
             .collect();
-        vehicle.init_text_textures(&mut world.fonts.lock(), &|p| {
-            omsi_texture::decode_file(p)
-                .ok()
-                .map(|i| (i.width, i.height, i.rgba))
-        });
+        vehicle.init_text_textures(&mut world.fonts.lock(), &decode_font);
         for t in vehicle.trailers.iter_mut() {
-            t.init_text_textures(&mut world.fonts.lock(), &|p| {
-                omsi_texture::decode_file(p)
-                    .ok()
-                    .map(|i| (i.width, i.height, i.rgba))
-            });
+            t.init_text_textures(&mut world.fonts.lock(), &decode_font);
         }
         vehicle.update(1.0 / 30.0);
         // the bus's size from its bounding box (with the rear section behind it)

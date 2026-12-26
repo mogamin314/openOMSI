@@ -161,6 +161,7 @@ impl InProcess {
 fn serve(rx: std::sync::mpsc::Receiver<Value>, reply: Reply) {
     let send = |id: &Value, head: Value, body: &[u8]| reply(id, head, body);
     let mut renderer: Option<Renderer> = None;
+    let mut opening: Option<Opening> = None;
     let mut quality = Quality::now();
     let mut showroom = Showroom::new();
     // A phone's game runs in this process: for the drive the preview gives up its renderer
@@ -224,6 +225,9 @@ fn serve(rx: std::sync::mpsc::Receiver<Value>, reply: Reply) {
                 resting = true;
                 showroom.rest();
                 renderer = None;
+                if let Some(o) = opening.take() {
+                    let _ = o.finish();
+                }
                 send(&id, json!({ "ok": true }), &[]);
             }
             "wake" => {
@@ -233,10 +237,10 @@ fn serve(rx: std::sync::mpsc::Receiver<Value>, reply: Reply) {
             }
             // (the launcher starts: the renderer's pipelines are built now, not on the first picture)
             "warm" => {
-                if renderer.is_none() && !resting {
-                    renderer = open_renderer(quality.options).ok();
+                if renderer.is_none() && opening.is_none() && !resting {
+                    opening = Some(Opening::start(quality.options));
                 }
-                send(&id, json!({ "ok": renderer.is_some() }), &[]);
+                send(&id, json!({ "ok": !resting }), &[]);
             }
             "frame" => {
                 // (`picture: true` with nothing moving is what stops the page polling until the game ends)
@@ -271,15 +275,30 @@ fn serve(rx: std::sync::mpsc::Receiver<Value>, reply: Reply) {
                     renderer = None;
                 }
                 if renderer.is_none() {
-                    match open_renderer(quality.options) {
-                        Ok(r) => renderer = Some(r),
-                        Err(e) => {
-                            send(&id, json!({ "ok": false, "error": format!("{e:#}") }), &[]);
-                            continue;
+                    let o = opening.get_or_insert_with(|| Opening::start(quality.options));
+                    if o.is_done() {
+                        let made = opening.take().map(|o| (o.options, o.finish()));
+                        match made {
+                            // (other settings chosen meanwhile: opened again with those)
+                            Some((options, Ok(r))) if options == quality.options => {
+                                renderer = Some(r)
+                            }
+                            Some((options, Err(e))) if options == quality.options => {
+                                send(&id, json!({ "ok": false, "error": format!("{e:#}") }), &[]);
+                                continue;
+                            }
+                            _ => {}
                         }
                     }
                 }
-                let r = renderer.as_mut().unwrap();
+                let Some(r) = renderer.as_mut() else {
+                    send(
+                        &id,
+                        json!({ "ok": true, "busy": true, "failed": false, "moving": false, "picture": false, "view": showroom.view.name(), "views": showroom.views() }),
+                        &[],
+                    );
+                    continue;
+                };
                 let dt = last.elapsed().as_secs_f32().min(0.1);
                 last = Instant::now();
                 showroom.update(r, dt);
@@ -380,6 +399,10 @@ fn serve(rx: std::sync::mpsc::Receiver<Value>, reply: Reply) {
                 &[],
             ),
         }
+    }
+    // (its shaders are kept for the next start as far as they were made)
+    if let Some(o) = opening.take() {
+        let _ = o.finish();
     }
     super::showroom::clear_placing_mark();
 }
@@ -515,6 +538,58 @@ fn map_ground(
 impl Showroom {
     fn failed(&self) -> bool {
         self.error.is_some() && !self.has_picture()
+    }
+}
+
+/// The preview's renderer being opened on a thread of its own. After an update of the game the
+/// driver compiles every shader anew, a minute or more: on the service's thread nothing was
+/// answered meanwhile, the page took the preview for failed and never asked again.
+struct Opening {
+    options: omsi_render::RenderOptions,
+    made: Made,
+}
+
+enum Made {
+    Thread(std::thread::JoinHandle<anyhow::Result<Renderer>>),
+    Here(anyhow::Result<Renderer>),
+}
+
+impl Opening {
+    fn start(options: omsi_render::RenderOptions) -> Opening {
+        // (OpenGL's context stays with the thread that draws)
+        let api = crate::settings::Settings::load().graphics_api;
+        if api.contains("gl") {
+            return Opening {
+                options,
+                made: Made::Here(open_renderer(options)),
+            };
+        }
+        let made = match std::thread::Builder::new()
+            .name("preview renderer".into())
+            .stack_size(crate::startup::BUILD_STACK)
+            .spawn(move || open_renderer(options))
+        {
+            Ok(thread) => Made::Thread(thread),
+            Err(_) => Made::Here(open_renderer(options)),
+        };
+        Opening { options, made }
+    }
+
+    fn is_done(&self) -> bool {
+        match &self.made {
+            Made::Thread(thread) => thread.is_finished(),
+            Made::Here(_) => true,
+        }
+    }
+
+    /// The renderer, waited for.
+    fn finish(self) -> anyhow::Result<Renderer> {
+        match self.made {
+            Made::Thread(thread) => thread
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the preview's renderer failed to open"))),
+            Made::Here(made) => made,
+        }
     }
 }
 
