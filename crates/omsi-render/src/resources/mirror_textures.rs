@@ -73,9 +73,18 @@ impl Renderer {
             let cams: Vec<Camera> = items.iter().map(|(_, c)| *c).collect();
             self.cull_restrict = Some(self.mirror_candidates(scene, &cams, aspect));
         }
-        for (id, camera) in items {
+        let pipeline = items.len() > 1
+            && self.device.adapter_info().backend == wgpu::Backend::Vulkan
+            && self.encoding_pool.as_ref().is_some_and(|p| {
+                p.current_num_threads() >= 4 && p.current_thread_index().is_none()
+            });
+        for (i, (id, camera)) in items.iter().enumerate() {
+            self.pipeline_mirror = pipeline && i + 1 < items.len();
             self.render_to_texture(scene, *id, camera, lighting, aspect);
         }
+        // The last texture can be absent, or a view skipped on a device error.
+        self.pipeline_mirror = false;
+        self.queue.drain_view();
         self.cull_restrict = None;
     }
 

@@ -62,6 +62,21 @@ impl Renderer {
             .chain(encoders.prepass.into_iter().map(|e| (1, e)))
             .chain(main_parts.into_iter().map(|e| (5, e)))
             .chain([(2, encoders.picture)]);
+        if self.pipeline_mirror
+            && !with_overlays
+            && early_shadow.is_none()
+            && timers.timed.is_empty()
+        {
+            if let Some(pool) = self.encoding_pool.as_ref() {
+                self.queue.submit_mirror(
+                    pool,
+                    self.take_deferred_commands(),
+                    jobs.map(|(_, e)| e).collect(),
+                );
+                clock.stage(self, "finish", "mirror.dispatch");
+                return;
+            }
+        }
         let profiling = self.profiling;
         let caller = std::thread::current().id();
         let start = profiling.then(std::time::Instant::now);
