@@ -1807,7 +1807,12 @@ pub fn cached_with_mounts(
     let has_publisher_metadata = omsi_cfg::vfs::is_file(&map_dir.join("dependencies.json"));
     let path = layers::cache_path(&name)
         .filter(|_| !has_publisher_metadata && !omsi_cfg::flags::OMSI_NO_MAP_CACHE.is_set());
-    if let Some(l) = path.as_ref().and_then(|p| Layers::open(p, key)) {
+    let open = |p: &Path| {
+        let layers = Layers::open(p, key)?;
+        omsi_cfg::cache_budget::used_map_layers(p);
+        Some(layers)
+    };
+    if let Some(l) = path.as_deref().and_then(open) {
         log::info!("map layers: {} houses from the cache", l.buildings.len());
         return l;
     }
@@ -1818,7 +1823,7 @@ pub fn cached_with_mounts(
         let _ = std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")));
         let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
         if std::fs::write(&tmp, l.to_bytes(key)).is_ok() && std::fs::rename(&tmp, &p).is_ok() {
-            if let Some(mapped) = Layers::open(&p, key) {
+            if let Some(mapped) = open(&p) {
                 return mapped;
             }
         }

@@ -165,6 +165,15 @@ fn kept_longest(root: &Path, path: &Path, kind: Kind) -> bool {
         || (name.starts_with("mt-") && name.ends_with(".json"))
 }
 
+// Reading a memory-mapped layer file does not refresh its modification time.
+// Remember just the last map used, not every map ever generated on this PC.
+static LAST_LAYERS: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Call only after a successful cache open with the current map key.
+pub fn used_map_layers(path: &Path) {
+    *LAST_LAYERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_owned());
+}
+
 pub fn usage(root: &Path, kind: Kind) -> Usage {
     scan(root, kind).0
 }
@@ -179,8 +188,31 @@ pub fn trim(root: &Path, kind: Kind, budget: u64) -> Usage {
     if usage.bytes <= budget {
         return usage;
     }
+    // With a large map, newer textures used to evict its layers on every
+    // second exit. Rebuilding them competes with driving for tens of seconds.
+    // Give the last map priority only if it fits alongside the index, shaders,
+    // translations and files that cannot yet be removed.
+    let layers = if kind == Kind::Local && budget > 0 {
+        LAST_LAYERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    } else {
+        None
+    };
+    let available = if layers.is_some() {
+        candidates
+            .iter()
+            .filter(|c| !c.eligible || kept_longest(root, &c.path, kind))
+            .fold(budget, |left, c| left.saturating_sub(c.bytes))
+    } else {
+        0
+    };
     candidates.retain(|c| c.eligible);
-    candidates.sort_by_key(|c| (kept_longest(root, &c.path, kind), c.modified));
+    candidates.sort_by_key(|c| {
+        let recent_map = layers.as_ref() == Some(&c.path) && c.bytes <= available;
+        (kept_longest(root, &c.path, kind), recent_map, c.modified)
+    });
     for item in candidates {
         if usage.bytes <= budget {
             break;
@@ -284,6 +316,31 @@ mod tests {
         // the player's own "clear" still takes everything
         assert_eq!(trim(&cache, Kind::Local, 0).bytes, 0);
         assert!(!index.exists());
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn last_map_survives_new_textures_only_when_it_fits() {
+        let cache = temp("layers");
+        fs::create_dir_all(cache.join("mapgen")).unwrap();
+        let map = cache.join("mapgen/Map.bin");
+        let index = cache.join("content-index.json");
+        let texture = cache.join("new.tex");
+        fs::write(&index, [0; 3]).unwrap();
+        fs::write(&map, [1; 12]).unwrap();
+        age(&map, 3600);
+        used_map_layers(&map);
+        for _ in 0..2 {
+            fs::write(&texture, [2; 8]).unwrap();
+            assert_eq!(trim(&cache, Kind::Local, 15).bytes, 15);
+            assert!(map.exists() && index.exists() && !texture.exists());
+        }
+        fs::write(&texture, [2; 8]).unwrap();
+        assert_eq!(trim(&cache, Kind::Local, 14).bytes, 11);
+        assert!(!map.exists() && texture.exists() && index.exists());
+        fs::write(&map, [1; 12]).unwrap();
+        assert_eq!(trim(&cache, Kind::Local, 0).bytes, 0);
+        assert!(!map.exists());
         let _ = fs::remove_dir_all(cache);
     }
 
