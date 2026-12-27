@@ -1220,23 +1220,8 @@ impl Renderer {
         }
     }
 
-    /// Build this frame's structures and trace the lighting into `Targets::out`, after the
-    /// depth prepass.
-    pub(super) fn encode_ray_tracing(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        scene: &Scene,
-        queries: Option<&wgpu::QuerySet>,
-        timed: &mut Vec<&'static str>,
-    ) {
-        self.encode_texture_means(encoder, scene);
-        let Some(rt) = self.rt.as_mut() else { return };
-        rt.tex.encode_uvs(&self.device, &self.queue, encoder);
-        let Some(depth) = self.targets.ao.as_ref().map(|a| &a.depth_view) else {
-            return;
-        };
-        let Some(t) = rt.targets.as_ref() else { return };
-        if !rt.to_build.is_empty() || !rt.tlas_built {
+    fn encode_structures(rt: &mut RayTracer, encoder: &mut wgpu::CommandEncoder) {
+        if !rt.tlas_built {
             let entries: Vec<wgpu::BlasBuildEntry> = rt
                 .to_build
                 .iter()
@@ -1266,6 +1251,45 @@ impl Renderer {
             encoder.build_acceleration_structures(entries.iter(), std::iter::once(&rt.tlas));
             rt.tlas_built = true;
         }
+    }
+
+    /// Record the build once the geometry is known. Finalizing these commands
+    /// can overlap draw planning, but GPU execution must follow mesh skinning.
+    pub(super) fn early_structure_encoder(&mut self) -> Option<wgpu::CommandEncoder> {
+        let rt = self.rt.as_mut()?;
+        if rt.tlas_built || rt.instances < 1024 || rt.targets.is_none() || self.targets.ao.is_none()
+        {
+            return None;
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ray tracing structures"),
+            });
+        Self::encode_structures(rt, &mut encoder);
+        Some(encoder)
+    }
+
+    /// Build this frame's structures and trace the lighting into `Targets::out`, after the
+    /// depth prepass.
+    pub(super) fn encode_ray_tracing(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        queries: Option<&wgpu::QuerySet>,
+        timed: &mut Vec<&'static str>,
+    ) {
+        self.encode_texture_means(encoder, scene);
+        let Some(rt) = self.rt.as_mut() else { return };
+        rt.tex.encode_uvs(&self.device, &self.queue, encoder);
+        let Some(depth) = self.targets.ao.as_ref().map(|a| &a.depth_view) else {
+            return;
+        };
+        if rt.targets.is_none() {
+            return;
+        }
+        Self::encode_structures(rt, encoder);
+        let t = rt.targets.as_ref().unwrap();
         let group = |inp: &wgpu::TextureView, raw: &wgpu::TextureView, out: &wgpu::TextureView| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ray tracing"),

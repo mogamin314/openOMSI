@@ -1051,6 +1051,7 @@ impl Renderer {
         let f = self.begin_frame(scene, env, args, &mut clock);
         let sh = self.plan_shadow_cache(scene, &f);
         let (vp_mat, cu, probe_redraw) = self.frame_uniforms(scene, &f, &sh, &mut clock);
+        let early_structures = self.finish_structures_early(&f);
         // --- what every pass draws, as batches over one draw list (see `Batch`): the shadow
         // casters of each cascade, the depth prepass and the main pass. The list is built
         // and uploaded before any pass is encoded.
@@ -1081,7 +1082,8 @@ impl Renderer {
             self.plan_mirror_queries(scene, &f, &plan, camera, projection.is_none());
         // A mirror generally reads existing shadow maps and has no depth prepass.
         // Keep mesh uploads and skinning before the first colour part in every case.
-        let shadow_work = sh.draw_shadows
+        let shadow_work = early_structures.is_some()
+            || sh.draw_shadows
             || sh.precip.is_some()
             || !f.lamp_shadows.is_empty()
             || !self.pending_skin.borrow().is_empty();
@@ -1192,6 +1194,7 @@ impl Renderer {
         self.finish_and_submit(
             enc,
             early_shadow,
+            early_structures,
             main_parts,
             big,
             with_overlays,
