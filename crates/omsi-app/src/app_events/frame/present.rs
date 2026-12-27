@@ -187,6 +187,19 @@ impl App {
                     .perf
                     .frame_deadline
                     .is_some_and(|(_, p)| Some(p) == period);
+            let pipeline_mirrors = self.photo.is_none()
+                && !self.vr_active()
+                && !self.settings.triple.enabled
+                && self
+                    .gfx
+                    .surface
+                    .as_ref()
+                    .is_some_and(|s| s.frame_generation_kind().is_none());
+            if pipeline_mirrors {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.set_window_after_mirrors(true);
+                }
+            }
             if early {
                 self.frame_mirrors(time.raw_dt, lighting);
             }
@@ -204,6 +217,11 @@ impl App {
                 None => {
                     self.perf.present_at = None;
                     self.frame_hidden(time.now);
+                }
+            }
+            if pipeline_mirrors {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.set_window_after_mirrors(false);
                 }
             }
             self.frame_pace(time.now, shown_nothing, presented, limit);

@@ -155,6 +155,7 @@ pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: ViewQueue,
     pipeline_mirror: bool,
+    window_after_mirrors: bool,
     pub adapter_name: String,
     camera_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,

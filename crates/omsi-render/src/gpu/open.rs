@@ -1232,6 +1232,7 @@ impl Renderer {
             device,
             queue: queue.into(),
             pipeline_mirror: false,
+            window_after_mirrors: false,
             adapter_name,
             camera_layout: scene.camera_layout,
             material_layout: scene.material_layout,

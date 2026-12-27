@@ -57,6 +57,16 @@ impl Renderer {
         true
     }
 
+    /// Allow the last mirror to finish during window acquisition and view setup.
+    /// End the group even if acquisition failed. Until then, writes to the same
+    /// buffers must go through ViewQueue, not a separate clone of the raw queue.
+    pub fn set_window_after_mirrors(&mut self, active: bool) {
+        self.window_after_mirrors = active;
+        if !active {
+            self.queue.drain_view();
+        }
+    }
+
     /// Several pictures at once (a bus's mirrors): one union broadphase cull for the
     /// batch (`mirror_candidates`), then each picture's own cull over the candidates.
     pub fn render_to_textures(
@@ -73,18 +83,26 @@ impl Renderer {
             let cams: Vec<Camera> = items.iter().map(|(_, c)| *c).collect();
             self.cull_restrict = Some(self.mirror_candidates(scene, &cams, aspect));
         }
-        let pipeline = items.len() > 1
+        // The window's draw planning and RT geometry collection run before
+        // the RT uploads touch the raw queue. Only use this overlap on that path.
+        let window = self.window_after_mirrors
+            && self.rt.is_some()
+            && lighting.enhanced
+            && scene.instances.len() >= 4096;
+        let pipeline = (items.len() > 1 || window)
             && self.device.adapter_info().backend == wgpu::Backend::Vulkan
             && self.encoding_pool.as_ref().is_some_and(|p| {
                 p.current_num_threads() >= 4 && p.current_thread_index().is_none()
             });
         for (i, (id, camera)) in items.iter().enumerate() {
-            self.pipeline_mirror = pipeline && i + 1 < items.len();
+            self.pipeline_mirror = pipeline && (i + 1 < items.len() || window);
             self.render_to_texture(scene, *id, camera, lighting, aspect);
         }
         // The last texture can be absent, or a view skipped on a device error.
         self.pipeline_mirror = false;
-        self.queue.drain_view();
+        if !window {
+            self.queue.drain_view();
+        }
         self.cull_restrict = None;
     }
 
