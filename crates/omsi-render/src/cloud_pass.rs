@@ -369,7 +369,7 @@ impl CloudPass {
     pub(crate) fn encode(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::ViewQueue,
         enc: &mut wgpu::CommandEncoder,
         sky_bg: &wgpu::BindGroup,
         view_buf: &wgpu::Buffer,

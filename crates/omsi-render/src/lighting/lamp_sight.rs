@@ -155,7 +155,7 @@ impl LampSight {
     pub(crate) fn encode(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::ViewQueue,
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         view_proj: Mat4,

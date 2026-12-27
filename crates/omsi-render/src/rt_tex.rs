@@ -298,7 +298,7 @@ impl TexStore {
     pub(super) fn encode_uvs(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::ViewQueue,
         encoder: &mut wgpu::CommandEncoder,
     ) {
         if let Some(old) = self.uvs_old.take() {
@@ -394,7 +394,7 @@ impl TexStore {
 
     /// Write the tiles' corners of textures `wanted` for the texture means (rt_avg.wgsl
     /// `tile`: xy the corner, z 1 where the texture has a tile).
-    pub(super) fn write_tiles(&self, queue: &wgpu::Queue, wanted: &[usize]) {
+    pub(super) fn write_tiles(&self, queue: &crate::ViewQueue, wanted: &[usize]) {
         let mut bytes = vec![0u8; wanted.len() * self.stride as usize];
         for (k, &t) in wanted.iter().enumerate() {
             let tile = if t < MAX_TILES {

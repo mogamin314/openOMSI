@@ -118,7 +118,7 @@ impl GlareSight {
     pub(crate) fn encode(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::ViewQueue,
         encoder: &mut wgpu::CommandEncoder,
         corona_layout: &wgpu::BindGroupLayout,
         depth: &wgpu::TextureView,

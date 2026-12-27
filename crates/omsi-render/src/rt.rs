@@ -915,7 +915,7 @@ impl RayTracer {
         self.tlas_last = chosen;
     }
 
-    fn send_records(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    fn send_records(&mut self, device: &wgpu::Device, queue: &crate::ViewQueue) {
         // the records, in a buffer grown as needed; only from the first that changed to the last
         let bytes: &[u8] = bytemuck::cast_slice(&self.records);
         if bytes.len() as u64 > self.records_buf.size() {
@@ -1019,6 +1019,9 @@ impl Renderer {
         rt.gi_on = self.options.rt_gi && rt.gi.is_some();
         let ro = scene.render_origin;
         let cam = (camera.position - ro).as_vec3();
+        // These uploads and the uniforms recorded during encoding only write
+        // buffers. Keep them ordered behind any pending mirrors without waiting
+        // for the raw queue until submission.
         rt.send_records(&self.device, &self.queue);
         // structures nobody used for a while are let go
         if frame % 240 == 0 {
@@ -1053,7 +1056,7 @@ impl Renderer {
 
     #[allow(clippy::too_many_arguments)]
     fn write_rt_params(
-        queue: &wgpu::Queue,
+        queue: &crate::ViewQueue,
         rt: &mut RayTracer,
         scene: &Scene,
         lighting: &Lighting,
