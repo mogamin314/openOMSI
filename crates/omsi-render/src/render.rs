@@ -1051,12 +1051,40 @@ impl Renderer {
         let f = self.begin_frame(scene, env, args, &mut clock);
         let sh = self.plan_shadow_cache(scene, &f);
         let (vp_mat, cu, probe_redraw) = self.frame_uniforms(scene, &f, &sh, &mut clock);
-        let early_structures = self.finish_structures_early(&f);
+        let mut early_structures = None;
         // --- what every pass draws, as batches over one draw list (see `Batch`): the shadow
         // casters of each cascade, the depth prepass and the main pass. The list is built
         // and uploaded before any pass is encoded.
         clock.stage(self, "setup", "mirror.setup");
-        let (visible, mut plan, shadow_batches) = self.plan_draws(scene, &f, &sh, &mut clock);
+        let (visible, mut plan, shadow_batches) = if f.parallel_rt {
+            // The draw planner only reads the frame flags. Overlap its work with
+            // geometry collection and start finalizing the build as soon as the
+            // worker knows the instances. Queue writes stay on the caller.
+            let mut rt = self.rt.take().expect("RT frame");
+            let device = &self.device;
+            let casters = self.options.omsi_shadow_casters;
+            let pool = self.encoding_pool.as_ref().expect("RT worker pool");
+            let shared = &*scene;
+            let has_ao = self.targets.ao.is_some();
+            let profiling = self.profiling;
+            let plans = pool.in_place_scope(|scope| {
+                scope.spawn(|_| {
+                    rt.prepare_geometry(device, shared, camera, casters);
+                    if let Some(enc) = Self::early_structure_encoder(device, &mut rt, has_ao) {
+                        early_structures = Some(Self::finish_on_pool(profiling, pool, enc));
+                    }
+                });
+                let plans = self.plan_draws(shared, &f, &sh, &mut clock);
+                clock.stage(self, "items", "mirror.items");
+                plans
+            });
+            self.rt = Some(rt);
+            self.prepare_frame_rt(scene, &f, vp_mat, &mut clock);
+            plans
+        } else {
+            early_structures = self.finish_structures_early(&f);
+            self.plan_draws(scene, &f, &sh, &mut clock)
+        };
         if plan.ground.active() {
             // (the frame's uniform was written with the flag off: the base is lit from the ground picture)
             let flag = 1.0f32;

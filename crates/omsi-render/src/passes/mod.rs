@@ -191,6 +191,7 @@ pub(crate) struct FrameCtx<'a> {
     pub grid: [f32; 4],
     pub lamp_shadows: Vec<LampShadow>,
     pub rt_frame: bool,
+    pub parallel_rt: bool,
     pub ao_on: bool,
     /// The frame may lay the terrain's paint into one albedo picture (see `plan_ground`).
     pub ground_ok: bool,

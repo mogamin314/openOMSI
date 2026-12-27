@@ -703,6 +703,32 @@ impl RayTracer {
 }
 
 impl RayTracer {
+    /// Only reads the scene. The draw planner can visit the same instances at
+    /// the same time, before any of the frame's draw or RT buffers are uploaded.
+    pub(super) fn prepare_geometry(
+        &mut self,
+        device: &wgpu::Device,
+        scene: &Scene,
+        camera: &Camera,
+        omsi_shadow_casters: bool,
+    ) {
+        self.frame += 1;
+        // structures of meshes whose vertices changed are built again
+        if !self.dirty.borrow().is_empty() {
+            let dirty = std::mem::take(&mut *self.dirty.borrow_mut());
+            for e in self.blas.values_mut() {
+                if dirty.contains(&e.mesh) {
+                    e.built = false;
+                }
+            }
+        }
+        let chosen = self.gather(device, scene, camera, omsi_shadow_casters);
+        self.set_top_level(device, chosen);
+        if self.tex.grown() {
+            self.bind_gen += 1;
+        }
+    }
+
     /// The instances near the camera with their structures (made for meshes met for the first
     /// time), and the records of their geometries.
     fn gather(
@@ -989,30 +1015,10 @@ impl Renderer {
             return false;
         };
         rt.motion_on = motion_on;
-        rt.frame += 1;
         let frame = rt.frame;
         rt.gi_on = self.options.rt_gi && rt.gi.is_some();
         let ro = scene.render_origin;
         let cam = (camera.position - ro).as_vec3();
-        // structures of meshes whose vertices changed are built again
-        if !rt.dirty.borrow().is_empty() {
-            let dirty = std::mem::take(&mut *rt.dirty.borrow_mut());
-            for e in rt.blas.values_mut() {
-                if dirty.contains(&e.mesh) {
-                    e.built = false;
-                }
-            }
-        }
-        let chosen = rt.gather(
-            &self.device,
-            scene,
-            camera,
-            self.options.omsi_shadow_casters,
-        );
-        rt.set_top_level(&self.device, chosen);
-        if rt.tex.grown() {
-            rt.bind_gen += 1;
-        }
         rt.send_records(&self.device, &self.queue);
         // structures nobody used for a while are let go
         if frame % 240 == 0 {
@@ -1255,17 +1261,17 @@ impl Renderer {
 
     /// Record the build once the geometry is known. Finalizing these commands
     /// can overlap draw planning, but GPU execution must follow mesh skinning.
-    pub(super) fn early_structure_encoder(&mut self) -> Option<wgpu::CommandEncoder> {
-        let rt = self.rt.as_mut()?;
-        if rt.tlas_built || rt.instances < 1024 || rt.targets.is_none() || self.targets.ao.is_none()
-        {
+    pub(super) fn early_structure_encoder(
+        device: &wgpu::Device,
+        rt: &mut RayTracer,
+        has_ao: bool,
+    ) -> Option<wgpu::CommandEncoder> {
+        if rt.tlas_built || rt.instances < 1024 || rt.targets.is_none() || !has_ao {
             return None;
         }
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ray tracing structures"),
-            });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ray tracing structures"),
+        });
         Self::encode_structures(rt, &mut encoder);
         Some(encoder)
     }

@@ -25,7 +25,11 @@ impl Renderer {
         {
             return None;
         }
-        Some(self.finish_on_pool(pool, enc.shadow.take()?))
+        Some(Self::finish_on_pool(
+            self.profiling,
+            pool,
+            enc.shadow.take()?,
+        ))
     }
 
     pub(crate) fn finish_structures_early(&mut self, f: &FrameCtx) -> Option<EarlyResult> {
@@ -40,17 +44,24 @@ impl Renderer {
         {
             return None;
         }
-        let encoder = self.early_structure_encoder()?;
-        Some(self.finish_on_pool(self.encoding_pool.as_ref()?, encoder))
+        let encoder = Self::early_structure_encoder(
+            &self.device,
+            self.rt.as_mut()?,
+            self.targets.ao.is_some(),
+        )?;
+        Some(Self::finish_on_pool(
+            self.profiling,
+            self.encoding_pool.as_ref()?,
+            encoder,
+        ))
     }
 
-    fn finish_on_pool(
-        &self,
+    pub(crate) fn finish_on_pool(
+        profiling: bool,
         pool: &rayon::ThreadPool,
         encoder: wgpu::CommandEncoder,
     ) -> EarlyResult {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
-        let profiling = self.profiling;
         pool.spawn(move || {
             // Propagate an encoder failure through the normal render call.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
