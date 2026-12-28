@@ -703,6 +703,32 @@ impl RayTracer {
 }
 
 impl RayTracer {
+    /// Only reads the scene. The draw planner can visit the same instances at
+    /// the same time, before any of the frame's draw or RT buffers are uploaded.
+    pub(super) fn prepare_geometry(
+        &mut self,
+        device: &wgpu::Device,
+        scene: &Scene,
+        camera: &Camera,
+        omsi_shadow_casters: bool,
+    ) {
+        self.frame += 1;
+        // structures of meshes whose vertices changed are built again
+        if !self.dirty.borrow().is_empty() {
+            let dirty = std::mem::take(&mut *self.dirty.borrow_mut());
+            for e in self.blas.values_mut() {
+                if dirty.contains(&e.mesh) {
+                    e.built = false;
+                }
+            }
+        }
+        let chosen = self.gather(device, scene, camera, omsi_shadow_casters);
+        self.set_top_level(device, chosen);
+        if self.tex.grown() {
+            self.bind_gen += 1;
+        }
+    }
+
     /// The instances near the camera with their structures (made for meshes met for the first
     /// time), and the records of their geometries.
     fn gather(
@@ -889,7 +915,7 @@ impl RayTracer {
         self.tlas_last = chosen;
     }
 
-    fn send_records(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    fn send_records(&mut self, device: &wgpu::Device, queue: &crate::ViewQueue) {
         // the records, in a buffer grown as needed; only from the first that changed to the last
         let bytes: &[u8] = bytemuck::cast_slice(&self.records);
         if bytes.len() as u64 > self.records_buf.size() {
@@ -989,30 +1015,13 @@ impl Renderer {
             return false;
         };
         rt.motion_on = motion_on;
-        rt.frame += 1;
         let frame = rt.frame;
         rt.gi_on = self.options.rt_gi && rt.gi.is_some();
         let ro = scene.render_origin;
         let cam = (camera.position - ro).as_vec3();
-        // structures of meshes whose vertices changed are built again
-        if !rt.dirty.borrow().is_empty() {
-            let dirty = std::mem::take(&mut *rt.dirty.borrow_mut());
-            for e in rt.blas.values_mut() {
-                if dirty.contains(&e.mesh) {
-                    e.built = false;
-                }
-            }
-        }
-        let chosen = rt.gather(
-            &self.device,
-            scene,
-            camera,
-            self.options.omsi_shadow_casters,
-        );
-        rt.set_top_level(&self.device, chosen);
-        if rt.tex.grown() {
-            rt.bind_gen += 1;
-        }
+        // These uploads and the uniforms recorded during encoding only write
+        // buffers. Keep them ordered behind any pending mirrors without waiting
+        // for the raw queue until submission.
         rt.send_records(&self.device, &self.queue);
         // structures nobody used for a while are let go
         if frame % 240 == 0 {
@@ -1047,7 +1056,7 @@ impl Renderer {
 
     #[allow(clippy::too_many_arguments)]
     fn write_rt_params(
-        queue: &wgpu::Queue,
+        queue: &crate::ViewQueue,
         rt: &mut RayTracer,
         scene: &Scene,
         lighting: &Lighting,
@@ -1220,23 +1229,8 @@ impl Renderer {
         }
     }
 
-    /// Build this frame's structures and trace the lighting into `Targets::out`, after the
-    /// depth prepass.
-    pub(super) fn encode_ray_tracing(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        scene: &Scene,
-        queries: Option<&wgpu::QuerySet>,
-        timed: &mut Vec<&'static str>,
-    ) {
-        self.encode_texture_means(encoder, scene);
-        let Some(rt) = self.rt.as_mut() else { return };
-        rt.tex.encode_uvs(&self.device, &self.queue, encoder);
-        let Some(depth) = self.targets.ao.as_ref().map(|a| &a.depth_view) else {
-            return;
-        };
-        let Some(t) = rt.targets.as_ref() else { return };
-        if !rt.to_build.is_empty() || !rt.tlas_built {
+    fn encode_structures(rt: &mut RayTracer, encoder: &mut wgpu::CommandEncoder) {
+        if !rt.tlas_built {
             let entries: Vec<wgpu::BlasBuildEntry> = rt
                 .to_build
                 .iter()
@@ -1266,6 +1260,45 @@ impl Renderer {
             encoder.build_acceleration_structures(entries.iter(), std::iter::once(&rt.tlas));
             rt.tlas_built = true;
         }
+    }
+
+    /// Record the build once the geometry is known. Finalizing these commands
+    /// can overlap draw planning, but GPU execution must follow mesh skinning.
+    pub(super) fn early_structure_encoder(
+        device: &wgpu::Device,
+        rt: &mut RayTracer,
+        has_ao: bool,
+    ) -> Option<wgpu::CommandEncoder> {
+        if rt.tlas_built || rt.instances < 1024 || rt.targets.is_none() || !has_ao {
+            return None;
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ray tracing structures"),
+        });
+        Self::encode_structures(rt, &mut encoder);
+        Some(encoder)
+    }
+
+    /// Build this frame's structures and trace the lighting into `Targets::out`, after the
+    /// depth prepass.
+    pub(super) fn encode_ray_tracing(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        queries: Option<&wgpu::QuerySet>,
+        timed: &mut Vec<&'static str>,
+    ) {
+        self.encode_texture_means(encoder, scene);
+        let Some(rt) = self.rt.as_mut() else { return };
+        rt.tex.encode_uvs(&self.device, &self.queue, encoder);
+        let Some(depth) = self.targets.ao.as_ref().map(|a| &a.depth_view) else {
+            return;
+        };
+        if rt.targets.is_none() {
+            return;
+        }
+        Self::encode_structures(rt, encoder);
+        let t = rt.targets.as_ref().unwrap();
         let group = |inp: &wgpu::TextureView, raw: &wgpu::TextureView, out: &wgpu::TextureView| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ray tracing"),

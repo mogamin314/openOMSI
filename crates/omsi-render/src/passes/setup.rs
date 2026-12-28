@@ -59,6 +59,7 @@ impl Renderer {
             && self.device_lost().is_none()
         {
             log::error!("the graphics device was lost (test): OMSI_FAKE_GPU_ERROR=lost");
+            self.queue.drain_view();
             self.device.destroy();
             *self
                 .errors
@@ -76,6 +77,7 @@ impl Renderer {
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
         {
+            self.queue.drain_view();
             return false;
         }
         #[cfg(feature = "test-hooks")]
@@ -480,6 +482,12 @@ impl Renderer {
             grid,
             lamp_shadows,
             rt_frame,
+            parallel_rt: rt_frame
+                && scene.instances.len() >= 4096
+                && self.encoding_pool.as_ref().is_some_and(|p| {
+                    p.current_num_threads() >= 4 && p.current_thread_index().is_none()
+                })
+                && self.device.adapter_info().backend == wgpu::Backend::Vulkan,
             ao_on,
             ground_ok,
             prepass_on,
@@ -894,7 +902,15 @@ impl Renderer {
         if let Some(m) = sh.precip.and_then(RoofMap::drawn) {
             self.write_precip_camera(&cu, m);
         }
-        if rt_frame {
+        if rt_frame && !f.parallel_rt {
+            if let Some(rt) = self.rt.as_mut() {
+                rt.prepare_geometry(
+                    &self.device,
+                    scene,
+                    camera,
+                    self.options.omsi_shadow_casters,
+                );
+            }
             self.prepare_frame_rt(scene, f, vp_mat, clock);
         }
         // (a mirror takes the window's light - its own call would move the exposure on -
@@ -967,7 +983,7 @@ impl Renderer {
         (vp_mat, cu, probe_redraw)
     }
 
-    fn prepare_frame_rt(
+    pub(crate) fn prepare_frame_rt(
         &mut self,
         scene: &Scene,
         f: &FrameCtx<'_>,

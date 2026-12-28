@@ -369,7 +369,7 @@ impl Renderer {
         if let Some(s) = self.sun_sight.as_mut() {
             s.collect(&self.device, &self.queue);
         }
-        let period = self.queue.get_timestamp_period() as f64;
+        let period = self.queue.timestamp_period() as f64;
         let mut encoder = None;
         for t in self.gpu_timers.iter_mut().flatten() {
             t.collect(period);

@@ -189,7 +189,7 @@ impl GpuArray {
     }
 
     /// Write `data` at byte `offset` (both whole values); what runs past its end is dropped.
-    pub(crate) fn write(&self, queue: &wgpu::Queue, offset: u64, data: &[u8]) {
+    pub(crate) fn write(&self, queue: &crate::ViewQueue, offset: u64, data: &[u8]) {
         match self {
             GpuArray::Buffer(b) => queue.write_buffer(b, offset, data),
             GpuArray::Texture { texture, texel, .. } => {

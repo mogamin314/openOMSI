@@ -1,5 +1,5 @@
 //! Disk budgets for *rebuildable* local cache and the joining player's sealed LAN store.
-//! 1 GB local + 4 GB LAN, independent, soft limits: active/recent downloads may exceed
+//! 2 GB local + 4 GB LAN, independent, soft limits: active/recent downloads may exceed
 //! the quota temporarily, then old eligible data is reclaimed at safe maintenance points.
 //! Never walk symlinks or touch settings, saves, installed mods or server vehicle manifests.
 
@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const LOCAL_LIMIT: u64 = 1_000_000_000;
+// A large map (~500 MB), the default 700 MB of textures and the driver's
+// pipelines (~230 MB) should survive the same cleanup.
+pub const LOCAL_LIMIT: u64 = 2_000_000_000;
 pub const LAN_LIMIT: u64 = 4_000_000_000;
 const TRANSFER_GRACE: Duration = Duration::from_secs(600);
 
@@ -165,6 +167,15 @@ fn kept_longest(root: &Path, path: &Path, kind: Kind) -> bool {
         || (name.starts_with("mt-") && name.ends_with(".json"))
 }
 
+/// A memory-mapped read does not update mtime. Record successful opens on
+/// disk so the launcher's cleanup sees the same last map as the game.
+pub fn used_map_layers(path: &Path) {
+    let _ = fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(SystemTime::now()));
+}
+
 pub fn usage(root: &Path, kind: Kind) -> Usage {
     scan(root, kind).0
 }
@@ -179,8 +190,36 @@ pub fn trim(root: &Path, kind: Kind, budget: u64) -> Usage {
     if usage.bytes <= budget {
         return usage;
     }
+    // With a large map, newer textures used to evict its layers on every
+    // second exit. Rebuilding them competes with driving for tens of seconds.
+    // Give the last map priority only if it fits alongside the index, shaders,
+    // translations and files that cannot yet be removed.
+    let layers = if kind == Kind::Local && budget > 0 {
+        let dir = root.join("mapgen");
+        candidates
+            .iter()
+            .filter(|c| {
+                c.path.parent() == Some(dir.as_path())
+                    && c.path.extension().is_some_and(|ext| ext == "bin")
+            })
+            .max_by_key(|c| c.modified)
+            .map(|c| c.path.clone())
+    } else {
+        None
+    };
+    let available = if layers.is_some() {
+        candidates
+            .iter()
+            .filter(|c| !c.eligible || kept_longest(root, &c.path, kind))
+            .fold(budget, |left, c| left.saturating_sub(c.bytes))
+    } else {
+        0
+    };
     candidates.retain(|c| c.eligible);
-    candidates.sort_by_key(|c| (kept_longest(root, &c.path, kind), c.modified));
+    candidates.sort_by_key(|c| {
+        let recent_map = layers.as_ref() == Some(&c.path) && c.bytes <= available;
+        (kept_longest(root, &c.path, kind), recent_map, c.modified)
+    });
     for item in candidates {
         if usage.bytes <= budget {
             break;
@@ -277,13 +316,58 @@ mod tests {
             age(path, secs);
         }
         assert_eq!(trim(&cache, Kind::Local, 40).freed, 20);
-        assert!(!other.exists() && !map.exists() && texture.exists());
+        assert!(!other.exists() && map.exists() && !texture.exists());
         assert_eq!(trim(&cache, Kind::Local, 30).freed, 10);
-        assert!(!texture.exists());
+        assert!(!map.exists());
         assert!(index.exists() && pipelines.exists() && words.exists());
         // the player's own "clear" still takes everything
         assert_eq!(trim(&cache, Kind::Local, 0).bytes, 0);
         assert!(!index.exists());
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn launcher_recognises_a_reopened_map_from_disk() {
+        let cache = temp("reopened");
+        fs::create_dir_all(cache.join("mapgen")).unwrap();
+        let map = cache.join("mapgen/reopened.bin");
+        let other = cache.join("mapgen/other.bin");
+        let preview = cache.join("preview.tex");
+        fs::write(&map, [1; 12]).unwrap();
+        fs::write(&other, [2; 12]).unwrap();
+        age(&map, 7200);
+        age(&other, 3600);
+        used_map_layers(&map);
+        fs::write(&preview, [3; 4]).unwrap();
+
+        // No process-local state shared with the game.
+        assert_eq!(trim(&cache, Kind::Local, 16).freed, 12);
+        assert!(map.exists() && !other.exists() && preview.exists());
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn last_map_survives_new_textures_only_when_it_fits() {
+        let cache = temp("layers");
+        fs::create_dir_all(cache.join("mapgen")).unwrap();
+        let map = cache.join("mapgen/Map.bin");
+        let index = cache.join("content-index.json");
+        let texture = cache.join("new.tex");
+        fs::write(&index, [0; 3]).unwrap();
+        fs::write(&map, [1; 12]).unwrap();
+        age(&map, 3600);
+        used_map_layers(&map);
+        for _ in 0..2 {
+            fs::write(&texture, [2; 8]).unwrap();
+            assert_eq!(trim(&cache, Kind::Local, 15).bytes, 15);
+            assert!(map.exists() && index.exists() && !texture.exists());
+        }
+        fs::write(&texture, [2; 8]).unwrap();
+        assert_eq!(trim(&cache, Kind::Local, 14).bytes, 11);
+        assert!(!map.exists() && texture.exists() && index.exists());
+        fs::write(&map, [1; 12]).unwrap();
+        assert_eq!(trim(&cache, Kind::Local, 0).bytes, 0);
+        assert!(!map.exists());
         let _ = fs::remove_dir_all(cache);
     }
 

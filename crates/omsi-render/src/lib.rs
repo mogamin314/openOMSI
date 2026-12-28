@@ -27,6 +27,8 @@ pub mod mirror_occlusion;
 pub use gpu_memory::{Ceiling, GpuMemory, card_vram_mb, set_system_memory_mb};
 mod device_selection;
 mod passes;
+mod view_queue;
+pub use view_queue::ViewQueue;
 use gpu_memory::adapter_vram_mb;
 use passes::{Encoders, FrameArgs, FrameEnv, PassTimers, StageClock};
 mod frame_plan;
@@ -151,7 +153,9 @@ struct PassPipelines {
 
 pub struct Renderer {
     pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
+    pub queue: ViewQueue,
+    pipeline_mirror: bool,
+    window_after_mirrors: bool,
     pub adapter_name: String,
     camera_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,

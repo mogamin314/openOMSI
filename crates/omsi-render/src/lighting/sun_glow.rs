@@ -80,7 +80,7 @@ impl SunSight {
     /// Take in the last counts once they have arrived, and send the copy of the ones the
     /// frame before counted (in a command buffer of its own after that frame's, as the pass
     /// timers do).
-    pub(crate) fn collect(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    pub(crate) fn collect(&mut self, device: &wgpu::Device, queue: &crate::ViewQueue) {
         use std::sync::atomic::Ordering::Relaxed;
         if self.waiting && self.failed.swap(false, Relaxed) {
             self.waiting = false;
