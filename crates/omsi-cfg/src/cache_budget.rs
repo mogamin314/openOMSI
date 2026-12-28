@@ -1,5 +1,5 @@
 //! Disk budgets for *rebuildable* local cache and the joining player's sealed LAN store.
-//! 1 GB local + 4 GB LAN, independent, soft limits: active/recent downloads may exceed
+//! 2 GB local + 4 GB LAN, independent, soft limits: active/recent downloads may exceed
 //! the quota temporarily, then old eligible data is reclaimed at safe maintenance points.
 //! Never walk symlinks or touch settings, saves, installed mods or server vehicle manifests.
 
@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const LOCAL_LIMIT: u64 = 1_000_000_000;
+// A large map (~500 MB), the default 700 MB of textures and the driver's
+// pipelines (~230 MB) should survive the same cleanup.
+pub const LOCAL_LIMIT: u64 = 2_000_000_000;
 pub const LAN_LIMIT: u64 = 4_000_000_000;
 const TRANSFER_GRACE: Duration = Duration::from_secs(600);
 
