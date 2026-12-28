@@ -134,14 +134,16 @@ fn run_jobs<T>(
     mut job: T,
     mut submit: impl FnMut(T),
 ) -> std::thread::Result<()> {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loop {
-        submit(job);
-        let mut next = jobs.lock().unwrap_or_else(|e| e.into_inner());
-        match next.as_mut().and_then(VecDeque::pop_front) {
-            Some(view) => job = view,
-            None => {
-                *next = None;
-                break;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        loop {
+            submit(job);
+            let mut next = jobs.lock().unwrap_or_else(|e| e.into_inner());
+            match next.as_mut().and_then(VecDeque::pop_front) {
+                Some(view) => job = view,
+                None => {
+                    *next = None;
+                    break;
+                }
             }
         }
     }));
@@ -178,5 +180,69 @@ mod tests {
         let error = run_jobs(&jobs, 1, |_| panic!("submission failed")).unwrap_err();
         assert!(jobs.lock().unwrap().is_none());
         assert_eq!(error.downcast_ref::<&str>(), Some(&"submission failed"));
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn writes_follow_submissions_across_worker_restart() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, raw) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let queue = ViewQueue::from(raw);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let src = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let dst = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let copy = |offset| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&src, 0, &dst, offset, 4);
+            enc
+        };
+        // Hold the only worker until both mirrors have been queued.
+        let (release, wait) = std::sync::mpsc::channel();
+        let (started, ready) = std::sync::mpsc::channel();
+        pool.spawn(move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        ready.recv().unwrap();
+        queue.write_buffer(&src, 0, &[1; 4]);
+        queue.submit_mirror(&pool, vec![], vec![copy(0)]);
+        queue.write_buffer(&src, 0, &[2; 4]);
+        queue.submit_mirror(&pool, vec![copy(4).finish()], vec![]);
+        release.send(()).unwrap();
+        // Wait for closure without draining the pending view on the caller.
+        let next = queue.pending.borrow().as_ref().unwrap().next.clone();
+        let start = std::time::Instant::now();
+        while next.lock().unwrap().is_some() {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::yield_now();
+        }
+        queue.write_buffer(&src, 0, &[3; 4]);
+        queue.submit_mirror(&pool, vec![], vec![copy(8)]);
+        queue.write_buffer(&src, 0, &[4; 4]);
+        queue.submit([copy(12).finish()]);
+        let (send, recv) = std::sync::mpsc::channel();
+        dst.slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| send.send(r).unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        recv.recv().unwrap().unwrap();
+        assert_eq!(
+            &*dst.slice(..).get_mapped_range(),
+            &[1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4]
+        );
     }
 }

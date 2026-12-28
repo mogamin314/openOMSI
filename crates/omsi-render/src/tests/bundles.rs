@@ -436,3 +436,110 @@ fn cab_bundle_tracks_material_replacement_and_leaving_the_cab() {
     picture(&mut r, &mut w, &camera, &lighting);
     assert!(!r.history.main_bundles.borrow().as_ref().unwrap().has_cab());
 }
+
+/// A serial reference and the pipelined path must render the same two views
+/// and window. Compare the mirrors separately so a small glass cannot hide errors.
+#[test]
+#[ignore = "requires Vulkan ray queries and four render workers"]
+fn pipelined_mirrors_and_rt_match_serial_pixels() {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    let draw = |parallel: bool| {
+        let mut r = pollster::block_on(Renderer::new_with(
+            &instance,
+            None,
+            Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+            RenderOptions {
+                ray_tracing: true,
+                msaa: 1,
+                shadow_size: 1024,
+                render_scale: 1.0,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        assert!(r.rt.is_some() && r.hdr_pass.is_some());
+        r.profiling = true;
+        if parallel {
+            assert!(r.encoding_pool.as_ref().unwrap().current_num_threads() >= 4);
+        } else {
+            r.encoding_pool = None;
+        }
+        let mut w = wall(&r);
+        // Exercise the large-scene RT path without changing the visible wall.
+        while w.scene.instances.len() < 4096 {
+            r.add_instance(
+                &mut w.scene,
+                w.mesh,
+                DVec3::new(0.0, -400.0, 0.0),
+                Mat4::IDENTITY,
+                vec![w.spare],
+            );
+        }
+        let camera = Camera {
+            position: DVec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            fov_deg: 90.0,
+            near: 0.1,
+            far: 200.0,
+        };
+        let lighting = Lighting {
+            enhanced: true,
+            fog_density: 0.0,
+            ..Default::default()
+        };
+        let second = r.add_render_texture(&mut w.scene, 64, 64);
+        let views = [
+            (w.mirror, camera),
+            (
+                second,
+                Camera {
+                    position: DVec3::X * 6.0,
+                    ..camera
+                },
+            ),
+        ];
+        // Only test targets need COPY_SRC.
+        for (id, _) in views {
+            let slot = &mut w.scene.textures[id];
+            slot.texture = r.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("mirror readback"),
+                size: slot.texture.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: r.format,
+                usage: slot.texture.usage() | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            slot.view = slot.texture.create_view(&Default::default());
+        }
+        r.set_window_after_mirrors(true);
+        r.render_to_textures(&mut w.scene, &views, &lighting, 1.0);
+        assert_eq!(r.stats.borrow().contains_key("mirror.dispatch"), parallel);
+        let window = picture(&mut r, &mut w, &camera, &lighting);
+        assert!(r.stats.borrow().contains_key("ray tracing"));
+        r.set_window_after_mirrors(false);
+        let mirrors = views.map(|(id, _)| {
+            r.read_texture(&w.scene.textures[id].texture, wgpu::TextureAspect::All)
+                .unwrap()
+        });
+        assert!(mirrors[0] != mirrors[1]);
+        let [left, right] = mirrors;
+        [left, right, window]
+    };
+    let reference = draw(false);
+    let actual = draw(true);
+    for (i, (a, b)) in reference.iter().zip(&actual).enumerate() {
+        assert_eq!(a.len(), b.len());
+        let changed = a
+            .chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(x, y)| x != y)
+            .count();
+        assert_eq!(changed, 0, "view {i}");
+    }
+}
