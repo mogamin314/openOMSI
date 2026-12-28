@@ -96,31 +96,19 @@ impl ViewQueue {
         let queue = self.raw.clone();
         let (send, finished) = std::sync::mpsc::sync_channel(1);
         pool.spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut job = MirrorJob {
-                    writes: Vec::new(),
-                    deferred,
-                    encoders,
-                };
-                loop {
-                    // Do not overwrite shared buffers until the preceding view
-                    // has been submitted. Never wait for another pool worker.
-                    for (buffer, offset, data) in job.writes {
-                        queue.write_buffer(&buffer, offset, &data);
-                    }
-                    let commands: Vec<_> =
-                        job.encoders.into_par_iter().map(|e| e.finish()).collect();
-                    queue.submit(job.deferred.into_iter().chain(commands));
-                    let mut next = jobs.lock().unwrap_or_else(|e| e.into_inner());
-                    match next.as_mut().and_then(VecDeque::pop_front) {
-                        Some(view) => job = view,
-                        None => {
-                            *next = None;
-                            break;
-                        }
-                    }
+            let first = MirrorJob {
+                writes: Vec::new(),
+                deferred,
+                encoders,
+            };
+            let result = run_jobs(&jobs, first, |job| {
+                // Shared buffers may only change after the previous submission.
+                for (buffer, offset, data) in job.writes {
+                    queue.write_buffer(&buffer, offset, &data);
                 }
-            }));
+                let commands: Vec<_> = job.encoders.into_par_iter().map(|e| e.finish()).collect();
+                queue.submit(job.deferred.into_iter().chain(commands));
+            });
             let _ = send.send(result);
         });
         self.pending.replace(Some(PendingView {
@@ -128,5 +116,57 @@ impl ViewQueue {
             finished,
             writes: Vec::new(),
         }));
+    }
+}
+
+fn run_jobs<T>(
+    jobs: &Mutex<Option<VecDeque<T>>>,
+    mut job: T,
+    mut submit: impl FnMut(T),
+) -> std::thread::Result<()> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loop {
+        submit(job);
+        let mut next = jobs.lock().unwrap_or_else(|e| e.into_inner());
+        match next.as_mut().and_then(VecDeque::pop_front) {
+            Some(view) => job = view,
+            None => {
+                *next = None;
+                break;
+            }
+        }
+    }));
+    if result.is_err() {
+        // Close before reporting failure. Drop abandoned GPU resources outside the lock.
+        let abandoned = jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(abandoned);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submission_order_and_close_are_atomic_with_append() {
+        let jobs = Mutex::new(Some(VecDeque::from([2])));
+        let mut seen = Vec::new();
+        run_jobs(&jobs, 1, |n| {
+            seen.push(n);
+            if n == 2 {
+                jobs.lock().unwrap().as_mut().unwrap().push_back(3);
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, [1, 2, 3]);
+        assert!(jobs.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn panic_closes_queue_before_failure_is_reported() {
+        let jobs = Mutex::new(Some(VecDeque::from([2])));
+        let error = run_jobs(&jobs, 1, |_| panic!("submission failed")).unwrap_err();
+        assert!(jobs.lock().unwrap().is_none());
+        assert_eq!(error.downcast_ref::<&str>(), Some(&"submission failed"));
     }
 }
