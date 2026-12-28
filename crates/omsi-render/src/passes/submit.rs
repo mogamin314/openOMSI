@@ -100,6 +100,7 @@ impl Renderer {
         if self.pipeline_mirror
             && !with_overlays
             && early_shadow.is_none()
+            && early_structures.is_none()
             && timers.timed.is_empty()
         {
             if let Some(pool) = self.encoding_pool.as_ref() {

@@ -46,6 +46,16 @@ impl std::ops::Deref for ViewQueue {
     }
 }
 
+impl Drop for ViewQueue {
+    fn drop(&mut self) {
+        // On teardown there is no next view to consume buffered writes.
+        // Wait for the last submission without a second panic during unwinding.
+        if let Some(view) = self.pending.take() {
+            let _ = view.finished.recv();
+        }
+    }
+}
+
 impl ViewQueue {
     pub(crate) fn drain_view(&self) {
         if let Some(view) = self.pending.take() {

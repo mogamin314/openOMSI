@@ -59,6 +59,7 @@ impl Renderer {
             && self.device_lost().is_none()
         {
             log::error!("the graphics device was lost (test): OMSI_FAKE_GPU_ERROR=lost");
+            self.queue.drain_view();
             self.device.destroy();
             *self
                 .errors
@@ -76,6 +77,7 @@ impl Renderer {
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
         {
+            self.queue.drain_view();
             return false;
         }
         #[cfg(feature = "test-hooks")]
